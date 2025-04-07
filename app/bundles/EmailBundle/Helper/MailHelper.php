@@ -446,19 +446,23 @@ class MailHelper
             // Metadata has to be set for each recipient
             foreach ($this->queuedRecipients as $email => $name) {
                 $from        = $this->fromEmailHelper->getFromAddressConsideringOwner($this->getFrom(), $this->lead, $this->email);
-                $fromAddress = $from->getEmail();
+                $fromAddress = $from->getAddressArray();
+                $fromKey     = key($fromAddress).$fromAddress[key($fromAddress)];
 
                 $tokens                = $this->getTokens();
                 $tokens['{signature}'] = $this->fromEmailHelper->getSignature();
 
-                if (!isset($this->metadata[$fromAddress])) {
-                    $this->metadata[$fromAddress] = [
+                if (!isset($this->metadata[$fromKey])) {
+                    $this->metadata[$fromKey] = [
                         'from'     => $from,
                         'contacts' => [],
                     ];
                 }
 
-                $this->metadata[$fromAddress]['contacts'][$email] = $this->buildMetadata($name, $tokens);
+                $this->metadata[$fromKey]['contacts'][$email] = [
+                    'email'    => $email,
+                    'metadata' => $this->buildMetadata($name, $tokens),
+                ];
             }
 
             // Reset recipients
@@ -538,17 +542,22 @@ class MailHelper
                     $this->setMessageFrom($this->fromEmailHelper->getFrom($email));
                 }
 
-                foreach ($metadatum['contacts'] as $email => $contact) {
-                    $this->message->addMetadata($email, $contact);
-
-                    // Add asset stats if applicable
-                    if (!empty($contact['leadId'])) {
-                        $this->queueAssetDownloadEntry($email, $contact);
+                $sameEmailContact = [];
+                foreach ($metadatum['contacts'] as $data) {
+                    if (array_key_exists($data['email'], $this->message->getTo())) {
+                        $sameEmailContact[] = $data;
+                        continue;
                     }
-                    $this->message->to(new Address($email, $contact['name'] ?? ''));
+                    $this->processMessageData($data);
                 }
 
                 $flushed = $this->send(false, true);
+
+                foreach ($sameEmailContact as $data) {
+                    $this->message->to();
+                    $this->processMessageData($data);
+                    $flushed = $this->send(false, true);
+                }
 
                 // Merge errors
                 if (isset($this->errors['failures'])) {
@@ -2121,5 +2130,22 @@ class MailHelper
         }
 
         unset($event);
+    }
+
+    /**
+     * @param array<mixed> $data
+     */
+    private function processMessageData(array $data): void
+    {
+        $email   = $data['email'];
+        $contact = $data['metadata'];
+        $this->message->addMetadata($email, $contact);
+
+        // Add asset stats if applicable
+        if (!empty($contact['leadId'])) {
+            $this->queueAssetDownloadEntry($email, $contact);
+        }
+
+        $this->message->to(new Address($email, $contact['name'] ?? ''));
     }
 }
