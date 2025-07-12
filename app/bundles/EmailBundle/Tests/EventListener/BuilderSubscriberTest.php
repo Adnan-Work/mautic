@@ -21,56 +21,56 @@ use Symfony\Contracts\Translation\TranslatorInterface;
 class BuilderSubscriberTest extends TestCase
 {
     /**
-     * @var MockObject|CoreParametersHelper
+     * @var MockObject&CoreParametersHelper
      */
-    private $coreParametersHelper;
-    /**
-     * @var BuilderSubscriber
-     */
-    private $builderSubscriber;
-    /**
-     * @var MockObject|EmailModel
-     */
-    private $emailModel;
-    /**
-     * @var MockObject|TrackableModel
-     */
-    private $trackableModel;
-    /**
-     * @var MockObject|RedirectModel
-     */
-    private $redirectModel;
+    private MockObject $coreParametersHelper;
+
+    private BuilderSubscriber $builderSubscriber;
 
     /**
-     * @var MockObject|TranslatorInterface
+     * @var MockObject&EmailModel
      */
-    private $translator;
+    private MockObject $emailModel;
 
-    public function __construct(?string $name = null)
+    /**
+     * @var MockObject&TrackableModel
+     */
+    private MockObject $trackableModel;
+
+    /**
+     * @var MockObject&RedirectModel
+     */
+    private MockObject $redirectModel;
+
+    /**
+     * @var MockObject&TranslatorInterface
+     */
+    private MockObject $translator;
+
+    protected function setUp(): void
     {
-        parent::__construct($name);
-
         $this->coreParametersHelper = $this->createMock(CoreParametersHelper::class);
         $this->emailModel           = $this->createMock(EmailModel::class);
         $this->trackableModel       = $this->createMock(TrackableModel::class);
         $this->redirectModel        = $this->createMock(RedirectModel::class);
         $this->translator           = $this->createMock(TranslatorInterface::class);
-        $mailHashHelper             = new MailHashHelper($this->coreParametersHelper);
         $this->builderSubscriber    = new BuilderSubscriber(
             $this->coreParametersHelper,
             $this->emailModel,
             $this->trackableModel,
             $this->redirectModel,
             $this->translator,
-            $mailHashHelper
+            new MailHashHelper($this->coreParametersHelper)
         );
-        $this->emailModel->method('buildUrl')->willReturn('https://some.url');
-        $this->translator->method('trans')->willReturn('some translation');
+
+        parent::setUp();
     }
 
     #[\PHPUnit\Framework\Attributes\DataProvider('fixEmailAccessibilityContent')]
     public function testFixEmailAccessibility(string $content, string $expectedContent, ?string $emailLocale): void
     {
+        $this->emailModel->method('buildUrl')->willReturn('https://some.url');
+        $this->translator->method('trans')->willReturn('some translation');
         $this->coreParametersHelper->method('get')->willReturnCallback(function ($key) {
             if ('locale' === $key) {
                 return 'default_locale';
@@ -158,15 +158,19 @@ class BuilderSubscriberTest extends TestCase
 
         $leadArray                = $lead->convertToArray();
         $leadArray['companies'][] = ['companyname' => $company->getName(), 'is_primary' => true];
-
+        $email                    = new Email();
+        $email->setSendToDnc(false);
         $args = [
-            'lead' => $leadArray,
-            'email'=> (new Email()),
+            'lead'  => $leadArray,
+            'email' => $email,
         ];
         $event = new EmailSendEvent(null, $args);
 
         $unsubscribeTokenizedText = '{contactfield=companyname} {contactfield=lastname}';
         $matcher                  = $this->exactly(5);
+
+        $this->emailModel->method('buildUrl')->willReturn('https://some.url');
+        $this->translator->method('trans')->willReturn('some translation');
 
         $this->coreParametersHelper->expects($matcher)
             ->method('get')->willReturnCallback(function (...$parameters) use ($matcher, $unsubscribeTokenizedText) {
@@ -197,12 +201,105 @@ class BuilderSubscriberTest extends TestCase
                 }
             });
 
+        $this->builderSubscriber->onEmailGenerate($event);
+        $this->assertEquals(
+            $company->getName().' '.$lead->getLastname(),
+            $event->getTokens()['{unsubscribe_text}']
+        );
+    }
+
+    public function testUnsubscribeTestTokensAreReplacedWithHashOnEmailGenerate(): void
+    {
+        $lead = new Lead();
+        $lead->setId(7);
+        $lead->setLastname('Sykora');
+        $lead->setEmail('lukas.sykora@acquia.com');
+
+        $company = new Company();
+        $company->setName('Acquia');
+
+        $leadArray                = $lead->convertToArray();
+        $leadArray['companies'][] = ['companyname' => $company->getName(), 'is_primary' => true];
+
+        $email = new Email();
+        $email->setSendToDnc(true);
+        $email->setId(111);
+
+        $args = [
+            'lead'   => $leadArray,
+            'email'  => $email,
+            'idHash' => 'hash',
+        ];
+        $event = new EmailSendEvent(null, $args);
+
+        $unsubscribeTokenizedText = '<a href="|URL|">Unsubscribe</a> {contactfield=companyname} {contactfield=lastname}';
+
+        $this->coreParametersHelper->method('get')
+            ->willReturnCallback(function (string $key) use (
+                $unsubscribeTokenizedText
+            ) {
+                return match ($key) {
+                    'secret_key'             => 'secret',
+                    'unsubscribe_text'       => $unsubscribeTokenizedText,
+                    'webview_text'           => 'Just a text',
+                    'default_signature_text' => 'Signature',
+                    'mailer_from_name'       => 'jan.kozak@acquia.com',
+                    'brand_name'             => 'Mautic',
+                    default                  => throw new \InvalidArgumentException("Unexpected core parameter: $key"),
+                };
+            });
+
+        $emailHash = hash_hmac('sha256', 'lukas.sykora@acquia.com', 'secret');
+        $this->emailModel->method('buildUrl')
+            ->willReturnCallback(function (string $route, array $params) use ($emailHash) {
+                $idHash   = 'hash';
+                $email    = 'lukas.sykora@acquia.com';
+                $objectId = 111;
+
+                $expected = [
+                    'mautic_email_unsubscribe' => [
+                        'params' => [
+                            'idHash'     => $idHash,
+                            'urlEmail'   => $email,
+                            'secretHash' => $emailHash,
+                        ],
+                        'url' => "/email/unsubscribe/hash/{$email}/{$emailHash}",
+                    ],
+                    'mautic_email_webview' => [
+                        'params' => ['idHash' => $idHash],
+                        'url'    => "/email/webview/{$emailHash}",
+                    ],
+                    'mautic_email_resubscribe' => [
+                        'params' => ['idHash' => $idHash],
+                        'url'    => "/email/resubscribe/{$idHash}",
+                    ],
+                    'mautic_email_preview' => [
+                        'params' => ['objectId' => $objectId],
+                        'url'    => "/email/preview/{$objectId}",
+                    ],
+                    'mautic_email_unsubscribe_all' => [
+                        'params' => [
+                            'idHash'     => $idHash,
+                            'urlEmail'   => $email,
+                            'secretHash' => $emailHash,
+                        ],
+                        'url' => "/email/dnc/{$idHash}/{$email}/{$emailHash}",
+                    ],
+                ];
+
+                if (isset($expected[$route]) && $params === $expected[$route]['params']) {
+                    return $expected[$route]['url'];
+                }
+
+                throw new \LogicException(sprintf('Unexpected call to buildUrl with route "%s" and params %s', $route, json_encode($params)));
+            });
+
         $this->translator->expects($this->never())
             ->method('trans');
 
         $this->builderSubscriber->onEmailGenerate($event);
         $this->assertEquals(
-            $company->getName().' '.$lead->getLastname(),
+            '<a href="/email/unsubscribe/hash/lukas.sykora@acquia.com/'.$emailHash.'">Unsubscribe</a> '.$company->getName().' '.$lead->getLastname(),
             $event->getTokens()['{unsubscribe_text}']
         );
     }

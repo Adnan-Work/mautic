@@ -1,11 +1,11 @@
 <?php
 
+declare(strict_types=1);
+
 namespace Mautic\EmailBundle\Tests\Model;
 
-use Doctrine\ORM\EntityManager;
 use Doctrine\ORM\EntityManagerInterface;
 use Mautic\AssetBundle\Model\AssetModel;
-use Mautic\CoreBundle\Factory\ModelFactory;
 use Mautic\CoreBundle\Helper\CoreParametersHelper;
 use Mautic\CoreBundle\Helper\PathsHelper;
 use Mautic\CoreBundle\Helper\ThemeHelper;
@@ -18,7 +18,6 @@ use Mautic\EmailBundle\Helper\DTO\AddressDTO;
 use Mautic\EmailBundle\Helper\FromEmailHelper;
 use Mautic\EmailBundle\Helper\MailHashHelper;
 use Mautic\EmailBundle\Helper\MailHelper;
-use Mautic\EmailBundle\Model\EmailModel;
 use Mautic\EmailBundle\Model\EmailStatModel;
 use Mautic\EmailBundle\Model\SendEmailToContact;
 use Mautic\EmailBundle\MonitoredEmail\Mailbox;
@@ -28,6 +27,7 @@ use Mautic\LeadBundle\Entity\Lead;
 use Mautic\LeadBundle\Model\DoNotContact;
 use Mautic\PageBundle\Model\RedirectModel;
 use Mautic\PageBundle\Model\TrackableModel;
+use PHPUnit\Framework\Attributes\TestDox;
 use PHPUnit\Framework\MockObject\MockObject;
 use Psr\Log\LoggerInterface;
 use Symfony\Component\EventDispatcher\EventDispatcher;
@@ -35,7 +35,6 @@ use Symfony\Component\HttpFoundation\RequestStack;
 use Symfony\Component\Mailer\Mailer;
 use Symfony\Component\Routing\Router;
 use Symfony\Component\Routing\RouterInterface;
-use Symfony\Contracts\EventDispatcher\EventDispatcherInterface;
 use Symfony\Contracts\Translation\TranslatorInterface;
 use Twig\Environment;
 
@@ -103,24 +102,59 @@ class SendEmailToContactTest extends \PHPUnit\Framework\TestCase
     private MockObject $translator;
 
     /**
-     * @var MockObject|MailHelper
+     * @var MockObject&MailHelper
      */
     private $mailHelper;
 
     /**
-     * @var MockObject|DoNotContact
+     * @var MockObject&DoNotContact
      */
     private $dncModel;
 
     /**
-     * @var MockObject|EmailStatModel
+     * @var MockObject&EmailStatModel
      */
     private $emailStatModel;
 
     /**
+     * @var MockObject&PathsHelper
+     */
+    private $pathsHelper;
+
+    /**
      * @var MockObject&Environment
      */
-    private MockObject $twig;
+    private $environment;
+
+    /**
+     * @var MockObject&AssetModel
+     */
+    private $assetModel;
+
+    /**
+     * @var MockObject&ThemeHelper
+     */
+    private $themeHelper;
+
+    /**
+     * @var MockObject&TrackableModel
+     */
+    private $trackableModel;
+
+    /**
+     * @var MockObject&RedirectModel
+     */
+    private $redirectModel;
+
+    /**
+     * @var MockObject&EntityManagerInterface
+     */
+    private $entityManager;
+
+    /**
+     * @var MockObject&RequestStack
+     */
+    private $requestStack;
 
     private StatHelper $statHelper;
 
@@ -137,13 +171,20 @@ class SendEmailToContactTest extends \PHPUnit\Framework\TestCase
         $this->loggerMock           = $this->createMock(LoggerInterface::class);
         $this->mailHashHelper       = new MailHashHelper($this->coreParametersHelper);
         $this->translator           = $this->createMock(TranslatorInterface::class);
-        $this->twig                 = $this->createMock(Environment::class);
+        $this->pathsHelper          = $this->createMock(PathsHelper::class);
+        $this->environment          = $this->createMock(Environment::class);
+        $this->assetModel           = $this->createMock(AssetModel::class);
+        $this->themeHelper          = $this->createMock(ThemeHelper::class);
+        $this->trackableModel       = $this->createMock(TrackableModel::class);
+        $this->redirectModel        = $this->createMock(RedirectModel::class);
+        $this->entityManager        = $this->createMock(EntityManagerInterface::class);
+        $this->requestStack         = $this->createMock(RequestStack::class);
 
         $this->fromEmaiHelper->method('getFrom')
             ->willReturn(new AddressDTO('someone@somewhere.com'));
     }
 
-    #[\PHPUnit\Framework\Attributes\TestDox('Tests that all contacts are temporarily failed if an Email entity happens to be incorrectly configured')]
+    #[TestDox('Tests that all contacts are temporarily failed if an Email entity happens to be incorrectly configured')]
     public function testContactsAreFailedIfSettingEmailEntityFails(): void
     {
         $this->mailHelper->method('setEmail')
@@ -173,7 +214,7 @@ class SendEmailToContactTest extends \PHPUnit\Framework\TestCase
         $this->assertCount(4, $failedContacts);
     }
 
-    #[\PHPUnit\Framework\Attributes\TestDox('Tests that bad emails are failed')]
+    #[TestDox('Tests that bad emails are failed')]
     public function testExceptionIsThrownIfEmailIsSentToBadContact(): void
     {
         $emailMock = $this->createMock(Email::class);
@@ -226,20 +267,19 @@ class SendEmailToContactTest extends \PHPUnit\Framework\TestCase
         $this->assertCount(1, $failedContacts);
     }
 
-    #[\PHPUnit\Framework\Attributes\TestDox('Test a tokenized transport that limits batches does not throw BatchQueueMaxException on subsequent contacts when one fails')]
+    #[TestDox('Test a tokenized transport that limits batches does not throw BatchQueueMaxException on subsequent contacts when one fails')]
     public function testBadEmailDoesNotCauseBatchQueueMaxExceptionOnSubsequentContacts(): void
     {
         $emailMock = $this->createMock(Email::class);
         $emailMock->method('getId')->willReturn(1);
         $emailMock->method('getFromAddress')->willReturn('test@mautic.com');
         $emailMock->method('getSubject')->willReturn('Subject');
-        $emailMock->method('getCustomHtml')->willReturn('content');
+        $emailMock->method('getCustomHtml')->willReturn('<html>{unsubscribe_url}</html>');
 
         // Use our test token transport limiting to 1 recipient per queue
-        $transport = new BatchTransport(false, 1);
-        $mailer    = new Mailer($transport);
-
-        $routerMock  = $this->createMock(Router::class);
+        $transport  = new BatchTransport(false, 1);
+        $mailer     = new Mailer($transport);
+        $routerMock = $this->createMock(Router::class);
 
         $requestStack = new RequestStack();
 
@@ -263,25 +303,7 @@ class SendEmailToContactTest extends \PHPUnit\Framework\TestCase
             ->method('getReference');
 
         $mailHelper = $this->getMockBuilder(MailHelper::class)
-            ->setConstructorArgs([
-                $mailer,
-                $this->fromEmaiHelper,
-                $this->coreParametersHelper,
-                $this->mailbox,
-                $this->loggerMock,
-                $this->mailHashHelper,
-                $routerMock,
-                $this->twig,
-                $themeHelper,
-                $this->createMock(PathsHelper::class),
-                $this->createMock(EventDispatcherInterface::class),
-                $requestStack,
-                $entityManager,
-                $this->createMock(ModelFactory::class),
-                $this->createMock(AssetModel::class),
-                $this->createMock(TrackableModel::class),
-                $this->createMock(RedirectModel::class),
-            ])
+            ->setConstructorArgs([$mailer, $this->fromEmaiHelper, $this->coreParametersHelper, $this->mailbox, $this->loggerMock, $this->mailHashHelper, $routerMock, $this->environment, $this->themeHelper, $this->pathsHelper, new EventDispatcher(), $this->requestStack, $this->entityManager, $this->assetModel, $this->trackableModel, $this->redirectModel, $this->emailStatModel])
             ->onlyMethods(['createEmailStat'])
             ->getMock();
 
@@ -334,7 +356,7 @@ class SendEmailToContactTest extends \PHPUnit\Framework\TestCase
         // We made it this far so all of the emails were processed despite a bad email in the batch
     }
 
-    #[\PHPUnit\Framework\Attributes\TestDox('Test a tokenized transport that fills tokens correctly')]
+    #[TestDox('Test a tokenized transport that fills tokens correctly')]
     public function testBatchQueueContactsHaveTokensHydrated(): void
     {
         $this->coreParametersHelper->method('get')->willReturnMap([['mailer_from_email', null, 'nobody@nowhere.com'], ['secret_key', null, 'secret']]);
@@ -375,44 +397,18 @@ class SendEmailToContactTest extends \PHPUnit\Framework\TestCase
                 }
             );
 
-        $copyRepoMock   = $this->createMock(CopyRepository::class);
-        $emailModelMock = $this->createMock(EmailModel::class);
-        $emailModelMock->method('getCopyRepository')
+        $routerMock   = $this->createMock(Router::class);
+        $copyRepoMock = $this->createMock(CopyRepository::class);
+        $this->entityManager->method('getRepository')
             ->willReturn($copyRepoMock);
-
-        $modelFactory = $this->createMock(ModelFactory::class);
-        $modelFactory->method('getModel')
-            ->with(EmailModel::class)
-            ->willReturn($emailModelMock);
 
         $this->fromEmaiHelper->method('getFromAddressConsideringOwner')
             ->willReturn(new AddressDTO('someone@somewhere.com'));
 
-        $themeHelper = $this->createMock(ThemeHelper::class);
-        $themeHelper->expects(self::never())
-            ->method('checkForTwigTemplate');
-
+        /** @var MailHelper&MockObject $mailHelper */
         $mailHelper = $this->getMockBuilder(MailHelper::class)
-            ->setConstructorArgs([
-                $mailer,
-                $this->fromEmaiHelper,
-                $this->coreParametersHelper,
-                $this->mailbox,
-                $this->loggerMock,
-                $this->mailHashHelper,
-                $this->createMock(Router::class),
-                $this->twig,
-                $themeHelper,
-                $this->createMock(PathsHelper::class),
-                $mockDispatcher,
-                new RequestStack(),
-                $this->createMock(EntityManager::class),
-                $modelFactory,
-                $this->createMock(AssetModel::class),
-                $this->createMock(TrackableModel::class),
-                $this->createMock(RedirectModel::class),
-            ])
-            ->onlyMethods([])
+            ->setConstructorArgs([$mailer, $this->fromEmaiHelper, $this->coreParametersHelper, $this->mailbox, $this->loggerMock, $this->mailHashHelper, $routerMock, $this->environment, $this->themeHelper, $this->pathsHelper, $mockDispatcher, $this->requestStack, $this->entityManager, $this->assetModel, $this->trackableModel, $this->redirectModel, $this->emailStatModel])
+            ->onlyMethods([]) // or remove this line if no methods need to be mocked
             ->getMock();
 
         // Enable queueing
@@ -444,7 +440,7 @@ class SendEmailToContactTest extends \PHPUnit\Framework\TestCase
         $this->assertCount(4, $transport->getMetadatas());
     }
 
-    #[\PHPUnit\Framework\Attributes\TestDox('Test that stat entries are saved in batches of 20')]
+    #[TestDox('Test that stat entries are saved in batches of 20')]
     public function testThatStatEntriesAreCreatedAndPersistedEveryBatch(): void
     {
         $this->coreParametersHelper->method('get')->willReturnMap([['mailer_from_email', null, 'nobody@nowhere.com'], ['secret_key', null, 'secret']]);
@@ -453,11 +449,11 @@ class SendEmailToContactTest extends \PHPUnit\Framework\TestCase
         $emailMock->method('getId')->willReturn(1);
         $emailMock->method('getFromAddress')->willReturn('test@mautic.com');
         $emailMock->method('getSubject')->willReturn('Subject');
-        $emailMock->method('getCustomHtml')->willReturn('content');
+        $emailMock->method('getCustomHtml')->willReturn('<html>{unsubscribe_url}</html>');
 
         // Use our test token transport limiting to 1 recipient per queue
-        $transport = new BatchTransport(false, 1);
-        $mailer    = new Mailer($transport);
+        $transport  = new BatchTransport(false, 1);
+        $mailer     = new Mailer($transport);
 
         $this->coreParametersHelper->method('get')
             ->willReturnCallback(
@@ -465,41 +461,22 @@ class SendEmailToContactTest extends \PHPUnit\Framework\TestCase
                     default => '',
                 }
             );
+
         $routerMock = $this->createMock(Router::class);
 
         $this->fromEmaiHelper->method('getFromAddressConsideringOwner')
             ->willReturn(new AddressDTO('someone@somewhere.com'));
 
-        $themeHelper = $this->createMock(ThemeHelper::class);
-        $themeHelper->expects(self::never())
+        $this->themeHelper->expects(self::never())
             ->method('checkForTwigTemplate');
-
-        $entityManager = $this->createMock(EntityManagerInterface::class);
-        $entityManager->expects($this->never()) // Never to make sure that the mock is properly tested if needed.
+        $this->entityManager->expects($this->never()) // Never to make sure that the mock is properly tested if needed.
             ->method('getReference');
 
         $requestStack = new RequestStack();
 
+        /** @var MailHelper&MockObject $mailHelper */
         $mailHelper = $this->getMockBuilder(MailHelper::class)
-            ->setConstructorArgs([
-                $mailer,
-                $this->fromEmaiHelper,
-                $this->coreParametersHelper,
-                $this->mailbox,
-                $this->loggerMock,
-                $this->mailHashHelper,
-                $routerMock,
-                $this->twig,
-                $themeHelper,
-                $this->createMock(PathsHelper::class),
-                $this->createMock(EventDispatcherInterface::class),
-                $requestStack,
-                $entityManager,
-                $this->createMock(ModelFactory::class),
-                $this->createMock(AssetModel::class),
-                $this->createMock(TrackableModel::class),
-                $this->createMock(RedirectModel::class),
-            ])
+            ->setConstructorArgs([$mailer, $this->fromEmaiHelper, $this->coreParametersHelper, $this->mailbox, $this->loggerMock, $this->mailHashHelper, $routerMock, $this->environment, $this->themeHelper, $this->pathsHelper, new EventDispatcher(), $requestStack, $this->entityManager, $this->assetModel, $this->trackableModel, $this->redirectModel, $this->emailStatModel])
             ->onlyMethods(['createEmailStat'])
             ->getMock();
 
@@ -563,7 +540,7 @@ class SendEmailToContactTest extends \PHPUnit\Framework\TestCase
         $this->assertCount(21, $transport->getMetadatas());
     }
 
-    #[\PHPUnit\Framework\Attributes\TestDox('Test that a failed email from the transport is handled')]
+    #[TestDox('Test that a failed email from the transport is handled')]
     public function testThatAFailureFromTransportIsHandled(): void
     {
         $this->coreParametersHelper->method('get')->willReturnMap([['mailer_from_email', null, 'nobody@nowhere.com'], ['secret_key', null, 'secret']]);
@@ -572,7 +549,7 @@ class SendEmailToContactTest extends \PHPUnit\Framework\TestCase
         $emailMock->method('getId')->willReturn(1);
         $emailMock->method('getFromAddress')->willReturn('test@mautic.com');
         $emailMock->method('getSubject')->willReturn(''); // The subject must be empty for the email to fail.
-        $emailMock->method('getCustomHtml')->willReturn('content');
+        $emailMock->method('getCustomHtml')->willReturn('<html>{unsubscribe_url}</html>');
 
         // Use our test token transport limiting to 1 recipient per queue
         $transport = new BatchTransport(true, 1);
@@ -586,18 +563,15 @@ class SendEmailToContactTest extends \PHPUnit\Framework\TestCase
             );
 
         $this->fromEmaiHelper->method('getFromAddressConsideringOwner')->willReturn(new AddressDTO('someone@somewhere.com'));
-        $routerMock = $this->createMock(Router::class);
-        $twig       = $this->createMock(Environment::class);
 
-        $themeHelper = $this->createMock(ThemeHelper::class);
-        $themeHelper->expects(self::never())
+        $this->themeHelper->expects(self::never())
             ->method('checkForTwigTemplate');
 
-        $entityManager = $this->createMock(EntityManagerInterface::class);
-        $entityManager->expects($this->never()) // Never to make sure that the mock is properly tested if needed.
+        $this->entityManager->expects($this->never()) // Never to make sure that the mock is properly tested if needed.
             ->method('getReference');
 
         $requestStack = new RequestStack();
+        $routerMock   = $this->createMock(Router::class);
 
         /** @var MockObject&MailHelper $mailHelper */
         $mailHelper = $this->getMockBuilder(MailHelper::class)
@@ -609,16 +583,16 @@ class SendEmailToContactTest extends \PHPUnit\Framework\TestCase
                 $this->loggerMock,
                 $this->mailHashHelper,
                 $routerMock,
-                $this->twig,
-                $themeHelper,
-                $this->createMock(PathsHelper::class),
-                $this->createMock(EventDispatcherInterface::class),
+                $this->environment,
+                $this->themeHelper,
+                $this->pathsHelper,
+                new EventDispatcher(),
                 $requestStack,
-                $entityManager,
-                $this->createMock(ModelFactory::class),
-                $this->createMock(AssetModel::class),
-                $this->createMock(TrackableModel::class),
-                $this->createMock(RedirectModel::class),
+                $this->entityManager,
+                $this->assetModel,
+                $this->trackableModel,
+                $this->redirectModel,
+                $this->emailStatModel,
             ])
             ->onlyMethods(['createEmailStat'])
             ->getMock();
@@ -670,7 +644,7 @@ class SendEmailToContactTest extends \PHPUnit\Framework\TestCase
         $this->assertCount(1, $errorMessages);
     }
 
-    #[\PHPUnit\Framework\Attributes\TestDox('Test that sending an email with invalid Bcc address is handled')]
+    #[TestDox('Test that sending an email with invalid Bcc address is handled')]
     public function testThatInvalidBccFailureIsHandled(): void
     {
         defined('MAUTIC_ENV') or define('MAUTIC_ENV', 'test');
@@ -706,14 +680,11 @@ class SendEmailToContactTest extends \PHPUnit\Framework\TestCase
                 ]
             );
 
-        $entityManager = $this->createMock(EntityManagerInterface::class);
-        $entityManager->expects($this->never()) // Never to make sure that the mock is properly tested if needed.
+        $this->entityManager->expects($this->never()) // Never to make sure that the mock is properly tested if needed.
             ->method('getReference');
 
-        $requestStack = new RequestStack();
-
-        $mailer         = new Mailer(new BatchTransport());
-        $mailHelper     = new MailHelper(
+        $mailer     = new Mailer(new BatchTransport());
+        $mailHelper = new MailHelper(
             $mailer,
             $fromEmailHelper,
             $coreParametersHelper,
@@ -721,17 +692,18 @@ class SendEmailToContactTest extends \PHPUnit\Framework\TestCase
             $logger,
             $this->mailHashHelper,
             $router,
-            $twig,
-            $themeHelper,
-            $this->createMock(PathsHelper::class),
-            $this->createMock(EventDispatcherInterface::class),
-            $requestStack,
-            $entityManager,
-            $this->createMock(ModelFactory::class),
-            $this->createMock(AssetModel::class),
-            $this->createMock(TrackableModel::class),
-            $this->createMock(RedirectModel::class),
+            $this->environment,
+            $this->themeHelper,
+            $this->pathsHelper,
+            new EventDispatcher(),
+            $this->requestStack,
+            $this->entityManager,
+            $this->assetModel,
+            $this->trackableModel,
+            $this->redirectModel,
+            $this->emailStatModel
         );
+
         $dncModel       = $this->createMock(DoNotContact::class);
         $translator     = $this->createMock(TranslatorInterface::class);
         $model          = new SendEmailToContact($mailHelper, $this->statHelper, $dncModel, $translator);

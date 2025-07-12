@@ -7,6 +7,7 @@ namespace Mautic\EmailBundle\Tests\Form\Type;
 use Doctrine\ORM\EntityManager;
 use Mautic\CoreBundle\Helper\CoreParametersHelper;
 use Mautic\CoreBundle\Helper\ThemeHelperInterface;
+use Mautic\CoreBundle\Security\Permissions\CorePermissions;
 use Mautic\EmailBundle\Entity\Email;
 use Mautic\EmailBundle\Form\Type\EmailType;
 use Mautic\EmailBundle\Helper\EmailConfigInterface;
@@ -72,6 +73,7 @@ class EmailTypeTest extends \PHPUnit\Framework\TestCase
             $this->stageModel,
             $this->coreParametersHelper,
             $this->themeHelper,
+            $this->createMock(CorePermissions::class),
             $this->emailConfig
         );
 

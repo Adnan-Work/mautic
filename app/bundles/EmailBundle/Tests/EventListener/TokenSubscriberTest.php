@@ -4,7 +4,6 @@ namespace Mautic\EmailBundle\Tests\EventListener;
 
 use Doctrine\ORM\EntityManagerInterface;
 use Mautic\AssetBundle\Model\AssetModel;
-use Mautic\CoreBundle\Factory\ModelFactory;
 use Mautic\CoreBundle\Helper\CoreParametersHelper;
 use Mautic\CoreBundle\Helper\PathsHelper;
 use Mautic\CoreBundle\Helper\ThemeHelper;
@@ -14,6 +13,7 @@ use Mautic\EmailBundle\EventListener\TokenSubscriber;
 use Mautic\EmailBundle\Helper\FromEmailHelper;
 use Mautic\EmailBundle\Helper\MailHashHelper;
 use Mautic\EmailBundle\Helper\MailHelper;
+use Mautic\EmailBundle\Model\EmailStatModel;
 use Mautic\EmailBundle\MonitoredEmail\Mailbox;
 use Mautic\EmailBundle\Tests\Helper\Transport\SmtpTransport;
 use Mautic\LeadBundle\Entity\Lead;
@@ -49,11 +49,36 @@ class TokenSubscriberTest extends \PHPUnit\Framework\TestCase
         /** @var MockObject&RouterInterface $router */
         $router = $this->createMock(RouterInterface::class);
 
+        /** @var MockObject&EventDispatcherInterface $dispatcher */
+        $dispatcher = $this->createMock(EventDispatcherInterface::class);
+
+        /** @var MockObject&PathsHelper $pathsHelper */
+        $pathsHelper = $this->createMock(PathsHelper::class);
+
         /** @var MockObject&Environment $twig */
         $twig = $this->createMock(Environment::class);
 
-        $requestStack = new RequestStack();
-        $themeHelper  = $this->createMock(ThemeHelper::class);
+        /** @var MockObject&AssetModel $assetModel */
+        $assetModel = $this->createMock(AssetModel::class);
+
+        /** @var MockObject&ThemeHelper $themeHelper */
+        $themeHelper = $this->createMock(ThemeHelper::class);
+
+        /** @var MockObject&TrackableModel $trackableModel */
+        $trackableModel = $this->createMock(TrackableModel::class);
+
+        /** @var MockObject&RedirectModel $redirectModel */
+        $redirectModel = $this->createMock(RedirectModel::class);
+
+        /** @var MockObject&EntityManagerInterface $entityManager */
+        $entityManager = $this->createMock(EntityManagerInterface::class);
+
+        /** @var MockObject&RequestStack $requestStack */
+        $requestStack = $this->createMock(RequestStack::class);
+
+        /** @var MockObject&EmailStatModel $emailStatModel */
+        $emailStatModel = $this->createMock(EmailStatModel::class);
+
         $themeHelper->expects(self::never())
             ->method('checkForTwigTemplate');
 
@@ -67,7 +92,6 @@ class TokenSubscriberTest extends \PHPUnit\Framework\TestCase
                 ]
             );
 
-        $entityManager = $this->createMock(EntityManagerInterface::class);
         $entityManager->expects($this->never()) // Never to make sure that the mock is properly tested if needed.
             ->method('getReference');
 
@@ -83,14 +107,14 @@ class TokenSubscriberTest extends \PHPUnit\Framework\TestCase
             $router,
             $twig,
             $themeHelper,
-            $this->createMock(PathsHelper::class),
-            $this->createMock(EventDispatcherInterface::class),
+            $pathsHelper,
+            $dispatcher,
             $requestStack,
             $entityManager,
-            $this->createMock(ModelFactory::class),
-            $this->createMock(AssetModel::class),
-            $this->createMock(TrackableModel::class),
-            $this->createMock(RedirectModel::class),
+            $assetModel,
+            $trackableModel,
+            $redirectModel,
+            $emailStatModel
         );
         $mailHelper->setTokens($tokens);
 

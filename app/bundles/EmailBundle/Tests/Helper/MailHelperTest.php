@@ -4,17 +4,19 @@ namespace Mautic\EmailBundle\Tests\Helper;
 
 use Doctrine\ORM\EntityManagerInterface;
 use Mautic\AssetBundle\Model\AssetModel;
-use Mautic\CoreBundle\Factory\ModelFactory;
 use Mautic\CoreBundle\Helper\CoreParametersHelper;
 use Mautic\CoreBundle\Helper\InputHelper;
 use Mautic\CoreBundle\Helper\PathsHelper;
 use Mautic\CoreBundle\Helper\ThemeHelper;
+use Mautic\CoreBundle\Helper\UserHelper;
+use Mautic\EmailBundle\EmailEvents;
 use Mautic\EmailBundle\Entity\Email;
 use Mautic\EmailBundle\Exception\InvalidEmailException;
 use Mautic\EmailBundle\Helper\FromEmailHelper;
 use Mautic\EmailBundle\Helper\MailHashHelper;
 use Mautic\EmailBundle\Helper\MailHelper;
 use Mautic\EmailBundle\Mailer\Exception\BatchQueueMaxException;
+use Mautic\EmailBundle\Model\EmailStatModel;
 use Mautic\EmailBundle\MonitoredEmail\Mailbox;
 use Mautic\EmailBundle\Tests\Helper\Transport\BatchTransport;
 use Mautic\EmailBundle\Tests\Helper\Transport\BcInterfaceTokenTransport;
@@ -30,6 +32,7 @@ use PHPUnit\Framework\TestCase;
 use Psr\Log\LoggerInterface;
 use Symfony\Component\HttpFoundation\RequestStack;
 use Symfony\Component\Mailer\Mailer;
+use Symfony\Component\Mime\Exception\LogicException;
 use Symfony\Component\Mime\Header\HeaderInterface;
 use Symfony\Component\Mime\Header\MailboxListHeader;
 use Symfony\Component\Routing\Generator\UrlGeneratorInterface;
@@ -85,6 +88,13 @@ class MailHelperTest extends TestCase
     private MockObject $router;
 
     /**
+     * @var EventDispatcherInterface&MockObject
+     */
+    private MockObject $dispatcher;
+
+    private PathsHelper $pathsHelper;
+
+    /*
      * @var Environment&MockObject
      */
     private MockObject $twig;
@@ -99,6 +109,26 @@ class MailHelperTest extends TestCase
     private RequestStack $requestStack;
 
     private EntityManagerInterface&MockObject $entityManager;
+
+    /**
+     * @var MockObject&AssetModel
+     */
+    private $assetModel;
+
+    /**
+     * @var MockObject&TrackableModel
+     */
+    private $trackableModel;
+
+    /**
+     * @var MockObject&RedirectModel
+     */
+    private $redirectModel;
+
+    /**
+     * @var MockObject&EmailStatModel
+     */
+    private $emailStatModel;
 
     /**
      * @var array<array<string,string|int>>
@@ -137,6 +167,7 @@ class MailHelperTest extends TestCase
     protected function setUp(): void
     {
         defined('MAUTIC_ENV') or define('MAUTIC_ENV', 'test');
+        $rootDir = realpath(__DIR__.'/../../../../..');
 
         $this->contactRepository    = $this->createMock(LeadRepository::class);
         $this->coreParametersHelper = $this->createMock(CoreParametersHelper::class);
@@ -144,11 +175,17 @@ class MailHelperTest extends TestCase
         $this->mailbox              = $this->createMock(Mailbox::class);
         $this->logger               = $this->createMock(LoggerInterface::class);
         $this->router               = $this->createMock(RouterInterface::class);
-        $this->twig                 = $this->createMock(Environment::class);
-        $this->themeHelper          = $this->createMock(ThemeHelper::class);
-        $this->entityManager        = $this->createMock(EntityManagerInterface::class);
+        $this->dispatcher           = $this->createMock(EventDispatcherInterface::class);
+        $this->pathsHelper          = new PathsHelper($this->createMock(UserHelper::class), $this->coreParametersHelper, $rootDir.'/cache', $rootDir.'/logs', $rootDir);
         $this->mailHashHelper       = new MailHashHelper($this->coreParametersHelper);
-        $this->requestStack         = new RequestStack();
+        $this->emailStatModel       = $this->createMock(EmailStatModel::class);
+        $this->twig                 = $this->createMock(Environment::class);
+        $this->assetModel           = $this->createMock(AssetModel::class);
+        $this->themeHelper          = $this->createMock(ThemeHelper::class);
+        $this->trackableModel       = $this->createMock(TrackableModel::class);
+        $this->redirectModel        = $this->createMock(RedirectModel::class);
+        $this->entityManager        = $this->createMock(EntityManagerInterface::class);
+        $this->requestStack         = $this->createMock(RequestStack::class);
 
         $this->entityManager->expects($this->never()) // Never to make sure that the mock is properly tested if needed.
             ->method('getReference');
@@ -167,8 +204,9 @@ class MailHelperTest extends TestCase
                 ]
             );
 
+        $batchMailer     = new Mailer(new BatchTransport());
         $batchMailHelper = new MailHelper(
-            new Mailer(new BatchTransport()),
+            $batchMailer,
             $this->fromEmailHelper,
             $this->coreParametersHelper,
             $this->mailbox,
@@ -177,15 +215,16 @@ class MailHelperTest extends TestCase
             $this->router,
             $this->twig,
             $this->themeHelper,
-            $this->createMock(PathsHelper::class),
-            $this->createMock(EventDispatcherInterface::class),
+            $this->pathsHelper,
+            $this->dispatcher,
             $this->requestStack,
             $this->entityManager,
-            $this->createMock(ModelFactory::class),
-            $this->createMock(AssetModel::class),
-            $this->createMock(TrackableModel::class),
-            $this->createMock(RedirectModel::class),
+            $this->assetModel,
+            $this->trackableModel,
+            $this->redirectModel,
+            $this->emailStatModel
         );
+
         $batchMailHelper->enableQueue();
         $batchMailHelper->addTo('somebody@somewhere.com');
         $batchMailHelper->addTo('somebodyelse@somewhere.com');
@@ -204,8 +243,6 @@ class MailHelperTest extends TestCase
                 ]
             );
 
-        $entityManager = $this->createMock(EntityManagerInterface::class);
-
         $singleMailHelper = new MailHelper(
             new Mailer(new BcInterfaceTokenTransport()),
             $this->fromEmailHelper,
@@ -216,14 +253,14 @@ class MailHelperTest extends TestCase
             $this->router,
             $this->twig,
             $this->themeHelper,
-            $this->createMock(PathsHelper::class),
-            $this->createMock(EventDispatcherInterface::class),
+            $this->pathsHelper,
+            $this->dispatcher,
             $this->requestStack,
-            $entityManager,
-            $this->createMock(ModelFactory::class),
-            $this->createMock(AssetModel::class),
-            $this->createMock(TrackableModel::class),
-            $this->createMock(RedirectModel::class),
+            $this->entityManager,
+            $this->assetModel,
+            $this->trackableModel,
+            $this->redirectModel,
+            $this->emailStatModel
         );
 
         try {
@@ -239,7 +276,7 @@ class MailHelperTest extends TestCase
         $this->coreParametersHelper->method('get')->willReturnMap($this->defaultParams);
 
         $singleMailHelper = new MailHelper(
-            new Mailer(new BcInterfaceTokenTransport()),
+            new Mailer(new BcInterfaceTokenTransport()), // MailerInterface
             $this->fromEmailHelper,
             $this->coreParametersHelper,
             $this->mailbox,
@@ -248,20 +285,22 @@ class MailHelperTest extends TestCase
             $this->router,
             $this->twig,
             $this->themeHelper,
-            $this->createMock(PathsHelper::class),
-            $this->createMock(EventDispatcherInterface::class),
+            $this->pathsHelper,
+            $this->dispatcher,
             $this->requestStack,
             $this->entityManager,
-            $this->createMock(ModelFactory::class),
-            $this->createMock(AssetModel::class),
-            $this->createMock(TrackableModel::class),
-            $this->createMock(RedirectModel::class),
+            $this->assetModel,
+            $this->trackableModel,
+            $this->redirectModel,
+            $this->emailStatModel,
         );
+
         $singleMailHelper->enableQueue();
 
         $email = new Email();
         $email->setFromAddress('override@nowhere.com');
         $email->setFromName('Test');
+        $email->setCustomHtml('<html>{unsubscribe_url}</html>');
         $email->setUseOwnerAsMailer(false);
         $email->setSubject('Test');
 
@@ -304,19 +343,21 @@ class MailHelperTest extends TestCase
             $this->router,
             $this->twig,
             $this->themeHelper,
-            $this->createMock(PathsHelper::class),
-            $this->createMock(EventDispatcherInterface::class),
+            $this->pathsHelper,
+            $this->dispatcher,
             $this->requestStack,
             $this->entityManager,
-            $this->createMock(ModelFactory::class),
-            $this->createMock(AssetModel::class),
-            $this->createMock(TrackableModel::class),
-            $this->createMock(RedirectModel::class),
+            $this->assetModel,
+            $this->trackableModel,
+            $this->redirectModel,
+            $this->emailStatModel
         );
+
         $singleMailHelper->enableQueue();
 
         $email = new Email();
         $email->setSubject('Hello');
+        $email->setCustomHtml('<html>{unsubscribe_url}</html>');
         $singleMailHelper->setEmail($email);
 
         $singleMailHelper->addTo($this->contacts[0]['email']);
@@ -358,17 +399,18 @@ class MailHelperTest extends TestCase
             $this->router,
             $this->twig,
             $this->themeHelper,
-            $this->createMock(PathsHelper::class),
-            $this->createMock(EventDispatcherInterface::class),
+            $this->pathsHelper,
+            $this->dispatcher,
             $this->requestStack,
             $this->entityManager,
-            $this->createMock(ModelFactory::class),
-            $this->createMock(AssetModel::class),
-            $this->createMock(TrackableModel::class),
-            $this->createMock(RedirectModel::class),
+            $this->assetModel,
+            $this->trackableModel,
+            $this->redirectModel,
+            $this->emailStatModel
         );
 
         $email = new Email();
+        $email->setCustomHtml('<html>{unsubscribe_url}</html>');
         $email->setUseOwnerAsMailer(true);
         $email->setSubject('Subject');
         $email->setCustomHtml('content');
@@ -449,16 +491,18 @@ class MailHelperTest extends TestCase
             $this->router,
             $this->twig,
             $this->themeHelper,
-            $this->createMock(PathsHelper::class),
-            $this->createMock(EventDispatcherInterface::class),
+            $this->pathsHelper,
+            $this->dispatcher,
             $this->requestStack,
             $this->entityManager,
-            $this->createMock(ModelFactory::class),
-            $this->createMock(AssetModel::class),
-            $this->createMock(TrackableModel::class),
-            $this->createMock(RedirectModel::class),
+            $this->assetModel,
+            $this->trackableModel,
+            $this->redirectModel,
+            $this->emailStatModel
         );
+
         $email  = new Email();
+        $email->setCustomHtml('<html>{unsubscribe_url}</html>');
         $email->setUseOwnerAsMailer(true);
 
         $mailer->setEmail($email);
@@ -502,18 +546,20 @@ class MailHelperTest extends TestCase
             $this->router,
             $this->twig,
             $this->themeHelper,
-            $this->createMock(PathsHelper::class),
-            $this->createMock(EventDispatcherInterface::class),
+            $this->pathsHelper,
+            $this->dispatcher,
             $this->requestStack,
             $this->entityManager,
-            $this->createMock(ModelFactory::class),
-            $this->createMock(AssetModel::class),
-            $this->createMock(TrackableModel::class),
-            $this->createMock(RedirectModel::class),
+            $this->assetModel,
+            $this->trackableModel,
+            $this->redirectModel,
+            $this->emailStatModel
         );
-        $email = new Email();
+
+        $email     = new Email();
 
         $email->setUseOwnerAsMailer(true);
+        $email->setCustomHtml('<html>{unsubscribe_url}</html>');
 
         $mailer->setEmail($email);
         $mailer->enableQueue();
@@ -561,15 +607,16 @@ class MailHelperTest extends TestCase
             $this->router,
             $this->twig,
             $this->themeHelper,
-            $this->createMock(PathsHelper::class),
-            $this->createMock(EventDispatcherInterface::class),
+            $this->pathsHelper,
+            $this->dispatcher,
             $this->requestStack,
             $this->entityManager,
-            $this->createMock(ModelFactory::class),
-            $this->createMock(AssetModel::class),
-            $this->createMock(TrackableModel::class),
-            $this->createMock(RedirectModel::class),
+            $this->assetModel,
+            $this->trackableModel,
+            $this->redirectModel,
+            $this->emailStatModel
         );
+
         $mailer->enableQueue();
         $mailer->setSubject('Hello');
         $mailer->setFrom('override@owner.com');
@@ -601,15 +648,16 @@ class MailHelperTest extends TestCase
             $this->router,
             $this->twig,
             $this->themeHelper,
-            $this->createMock(PathsHelper::class),
-            $this->createMock(EventDispatcherInterface::class),
+            $this->pathsHelper,
+            $this->dispatcher,
             $this->requestStack,
             $this->entityManager,
-            $this->createMock(ModelFactory::class),
-            $this->createMock(AssetModel::class),
-            $this->createMock(TrackableModel::class),
-            $this->createMock(RedirectModel::class),
+            $this->assetModel,
+            $this->trackableModel,
+            $this->redirectModel,
+            $this->emailStatModel
         );
+
         $email = new Email();
 
         $email->setUseOwnerAsMailer(false);
@@ -645,19 +693,20 @@ class MailHelperTest extends TestCase
             $this->router,
             $this->twig,
             $this->themeHelper,
-            $this->createMock(PathsHelper::class),
-            $this->createMock(EventDispatcherInterface::class),
+            $this->pathsHelper,
+            $this->dispatcher,
             $this->requestStack,
             $this->entityManager,
-            $this->createMock(ModelFactory::class),
-            $this->createMock(AssetModel::class),
-            $this->createMock(TrackableModel::class),
-            $this->createMock(RedirectModel::class),
+            $this->assetModel,
+            $this->trackableModel,
+            $this->redirectModel,
+            $this->emailStatModel
         );
-        $email = new Email();
+
+        $email         = new Email();
 
         $email->setSubject('Subject');
-        $email->setCustomHtml('content');
+        $email->setCustomHtml('<html>{unsubscribe_url}</html>');
 
         $mailer->setEmail($email);
         $mailer->send();
@@ -686,16 +735,18 @@ class MailHelperTest extends TestCase
             $this->router,
             $this->twig,
             $this->themeHelper,
-            $this->createMock(PathsHelper::class),
-            $this->createMock(EventDispatcherInterface::class),
+            $this->pathsHelper,
+            $this->dispatcher,
             $this->requestStack,
             $this->entityManager,
-            $this->createMock(ModelFactory::class),
-            $this->createMock(AssetModel::class),
-            $this->createMock(TrackableModel::class),
-            $this->createMock(RedirectModel::class),
+            $this->assetModel,
+            $this->trackableModel,
+            $this->redirectModel,
+            $this->emailStatModel
         );
+
         $email = new Email();
+        $email->setCustomHtml('<html>{unsubscribe_url}</html>');
 
         // From address is set
         $email->setFromAddress('from@nowhere.com');
@@ -729,21 +780,21 @@ class MailHelperTest extends TestCase
             $this->router,
             $this->twig,
             $this->themeHelper,
-            $this->createMock(PathsHelper::class),
-            $this->createMock(EventDispatcherInterface::class),
+            $this->pathsHelper,
+            $this->dispatcher,
             $this->requestStack,
             $this->entityManager,
-            $this->createMock(ModelFactory::class),
-            $this->createMock(AssetModel::class),
-            $this->createMock(TrackableModel::class),
-            $this->createMock(RedirectModel::class),
+            $this->assetModel,
+            $this->trackableModel,
+            $this->redirectModel,
+            $this->emailStatModel
         );
-        $email = new Email();
+        $email         = new Email();
 
         // From address is set
         $email->setFromAddress('from@nowhere.com');
         $email->setSubject('Subject');
-        $email->setCustomHtml('content');
+        $email->setCustomHtml('<html>{unsubscribe_url}</html>');
         $mailer->setEmail($email);
         $mailer->send();
         $replyTo = $mailer->message->getReplyTo() ? $mailer->message->getReplyTo()[0]->getAddress() : null;
@@ -776,14 +827,14 @@ class MailHelperTest extends TestCase
             $this->router,
             $this->twig,
             $this->themeHelper,
-            $this->createMock(PathsHelper::class),
-            $this->createMock(EventDispatcherInterface::class),
+            $this->pathsHelper,
+            $this->dispatcher,
             $this->requestStack,
             $this->entityManager,
-            $this->createMock(ModelFactory::class),
-            $this->createMock(AssetModel::class),
-            $this->createMock(TrackableModel::class),
-            $this->createMock(RedirectModel::class),
+            $this->assetModel,
+            $this->trackableModel,
+            $this->redirectModel,
+            $this->emailStatModel
         );
 
         $email = new Email();
@@ -937,14 +988,14 @@ class MailHelperTest extends TestCase
             $this->router,
             $this->twig,
             $this->themeHelper,
-            $this->createMock(PathsHelper::class),
-            $this->createMock(EventDispatcherInterface::class),
+            $this->pathsHelper,
+            $this->dispatcher,
             $this->requestStack,
             $this->entityManager,
-            $this->createMock(ModelFactory::class),
-            $this->createMock(AssetModel::class),
-            $this->createMock(TrackableModel::class),
-            $this->createMock(RedirectModel::class),
+            $this->assetModel,
+            $this->trackableModel,
+            $this->redirectModel,
+            $this->emailStatModel
         );
         $mailer->setBody('{signature}');
         $mailer->addTo($this->contacts[0]['email']);
@@ -984,15 +1035,16 @@ class MailHelperTest extends TestCase
             $this->router,
             $this->twig,
             $this->themeHelper,
-            $this->createMock(PathsHelper::class),
-            $this->createMock(EventDispatcherInterface::class),
+            $this->pathsHelper,
+            $this->dispatcher,
             $this->requestStack,
             $this->entityManager,
-            $this->createMock(ModelFactory::class),
-            $this->createMock(AssetModel::class),
-            $this->createMock(TrackableModel::class),
-            $this->createMock(RedirectModel::class),
+            $this->assetModel,
+            $this->trackableModel,
+            $this->redirectModel,
+            $this->emailStatModel
         );
+
         $mailer->addTo($this->contacts[0]['email']);
 
         $email = new Email();
@@ -1034,14 +1086,14 @@ class MailHelperTest extends TestCase
             $this->router,
             $this->twig,
             $this->themeHelper,
-            $this->createMock(PathsHelper::class),
-            $this->createMock(EventDispatcherInterface::class),
+            $this->pathsHelper,
+            $this->dispatcher,
             $this->requestStack,
             $this->entityManager,
-            $this->createMock(ModelFactory::class),
-            $this->createMock(AssetModel::class),
-            $this->createMock(TrackableModel::class),
-            $this->createMock(RedirectModel::class),
+            $this->assetModel,
+            $this->trackableModel,
+            $this->redirectModel,
+            $this->emailStatModel
         );
         $mailer->addTo($this->contacts[0]['email']);
         $mailer->setTokens([
@@ -1090,19 +1142,38 @@ class MailHelperTest extends TestCase
         ];
         $this->coreParametersHelper->method('get')->willReturnMap($params);
 
-        $emailSecret = hash_hmac('sha256', 'someemail@email.test', 'secret');
+        $emailSecret      = hash_hmac('sha256', 'someemail@email.test', 'secret');
+        $unsubscribeUrl   = 'http://www.somedomain.cz/email/unsubscribe/hash/someemail@email.test/'.$emailSecret;
 
-        $this->router->expects($this->once())
+        $this->router->expects($this->exactly(2))
             ->method('generate')
-            ->with('mautic_email_unsubscribe',
-                ['idHash' => 'hash', 'urlEmail' => 'someemail@email.test', 'secretHash' => $emailSecret],
-                UrlGeneratorInterface::ABSOLUTE_URL)
-            ->willReturn('http://www.somedomain.cz/email/unsubscribe/hash/someemail@email.test/'.$emailSecret);
+            ->willReturnCallback(function ($route, $parameters, $referenceType) use (
+                $unsubscribeUrl,
+                $emailSecret
+            ) {
+                $trackingPixelUrl = '/tracking.gif';
+                if (
+                    'mautic_email_unsubscribe' === $route
+                    && $parameters === ['idHash' => 'hash', 'urlEmail' => 'someemail@email.test', 'secretHash' => $emailSecret]
+                    && UrlGeneratorInterface::ABSOLUTE_URL === $referenceType
+                ) {
+                    return $unsubscribeUrl;
+                }
+
+                if (
+                    'mautic_email_tracker' === $route
+                    && $parameters === ['idHash' => 'hash']
+                    && UrlGeneratorInterface::ABSOLUTE_URL === $referenceType
+                ) {
+                    return $trackingPixelUrl;
+                }
+
+                throw new \UnexpectedValueException("Unexpected generate() call with route: $route");
+            });
 
         $transport     = new SmtpTransport();
         $symfonyMailer = new Mailer($transport);
-        $mailer        = new MailHelper(
-            $symfonyMailer,
+        $mailer        = new MailHelper($symfonyMailer,
             $this->fromEmailHelper,
             $this->coreParametersHelper,
             $this->mailbox,
@@ -1111,34 +1182,34 @@ class MailHelperTest extends TestCase
             $this->router,
             $this->twig,
             $this->themeHelper,
-            $this->createMock(PathsHelper::class),
-            $this->createMock(EventDispatcherInterface::class),
+            $this->pathsHelper,
+            $this->dispatcher,
             $this->requestStack,
             $this->entityManager,
-            $this->createMock(ModelFactory::class),
-            $this->createMock(AssetModel::class),
-            $this->createMock(TrackableModel::class),
-            $this->createMock(RedirectModel::class),
+            $this->assetModel,
+            $this->trackableModel,
+            $this->redirectModel,
+            $this->emailStatModel
         );
         $mailer->setIdHash('hash');
 
         $email = new Email();
         $email->setSubject('Test');
-        $email->setCustomHtml('<html></html>');
+        $email->setCustomHtml('<html>{unsubscribe_url}</html>');
         $lead = new Lead();
         $lead->setEmail('someemail@email.test');
         $mailer->setIdHash('hash');
         $mailer->setEmail($email);
         $mailer->setLead($lead);
 
-        $mailer->setEmailType(MailHelper::EMAIL_TYPE_MARKETING);
+        $email->setSendToDnc(false);
         $headers = $mailer->getCustomHeaders();
 
         $this->assertSame('<http://www.somedomain.cz/email/unsubscribe/hash/someemail@email.test/'.$emailSecret.'>', $headers['List-Unsubscribe']);
         $this->assertSame('List-Unsubscribe=One-Click', $headers['List-Unsubscribe-Post']);
 
         // There are no unsubscribe headers in transactional emails.
-        $mailer->setEmailType(MailHelper::EMAIL_TYPE_TRANSACTIONAL);
+        $email->setSendToDnc(true);
         $headers = $mailer->getCustomHeaders();
         $this->assertNull($headers['List-Unsubscribe'] ?? null);
         $this->assertNull($headers['List-Unsubscribe-Post'] ?? null);
@@ -1154,21 +1225,40 @@ class MailHelperTest extends TestCase
                     'List-Unsubscribe' => '<mailto:list@host.com?subject=unsubscribe>',
                 ]],
             ['secret_key', null, 'secret'],
+            ['disable_unsubscribe_link_header', null, false],
         ];
         $this->coreParametersHelper->method('get')->willReturnMap($params);
 
         $emailSecret = hash_hmac('sha256', 'someemail@email.test', 'secret');
-        $this->router->expects($this->once())
+        $this->router->expects($this->exactly(2))
             ->method('generate')
-            ->with('mautic_email_unsubscribe',
-                ['idHash' => 'hash', 'urlEmail' => 'someemail@email.test', 'secretHash' => $emailSecret],
-                UrlGeneratorInterface::ABSOLUTE_URL)
-            ->willReturn('http://www.somedomain.cz/email/unsubscribe/hash/someemail@email.test/'.$emailSecret);
+            ->willReturnCallback(function (string $route, array $params, int $type) use ($emailSecret) {
+                if (
+                    'mautic_email_unsubscribe' === $route
+                    && $params === [
+                        'idHash'     => 'hash',
+                        'urlEmail'   => 'someemail@email.test',
+                        'secretHash' => $emailSecret,
+                    ]
+                    && UrlGeneratorInterface::ABSOLUTE_URL === $type
+                ) {
+                    return 'http://www.somedomain.cz/email/unsubscribe/hash/someemail@email.test/'.$emailSecret;
+                }
+
+                if (
+                    'mautic_email_tracker' === $route
+                    && ['idHash' => 'hash'] === $params
+                    && UrlGeneratorInterface::ABSOLUTE_URL === $type
+                ) {
+                    return 'http://www.somedomain.cz/email/track.gif';
+                }
+
+                throw new \LogicException('Unexpected arguments passed to router->generate()');
+            });
 
         $transport     = new SmtpTransport();
         $symfonyMailer = new Mailer($transport);
-        $mailer        = new MailHelper(
-            $symfonyMailer,
+        $mailer        = new MailHelper($symfonyMailer,
             $this->fromEmailHelper,
             $this->coreParametersHelper,
             $this->mailbox,
@@ -1177,27 +1267,27 @@ class MailHelperTest extends TestCase
             $this->router,
             $this->twig,
             $this->themeHelper,
-            $this->createMock(PathsHelper::class),
-            $this->createMock(EventDispatcherInterface::class),
+            $this->pathsHelper,
+            $this->dispatcher,
             $this->requestStack,
             $this->entityManager,
-            $this->createMock(ModelFactory::class),
-            $this->createMock(AssetModel::class),
-            $this->createMock(TrackableModel::class),
-            $this->createMock(RedirectModel::class),
+            $this->assetModel,
+            $this->trackableModel,
+            $this->redirectModel,
+            $this->emailStatModel
         );
         $mailer->setIdHash('hash');
 
         $email = new Email();
         $email->setSubject('Test');
-        $email->setCustomHtml('<html></html>');
+        $email->setCustomHtml('<html>{unsubscribe_url}</html>');
+        $email->setSendToDnc(false);
         $lead = new Lead();
         $lead->setEmail('someemail@email.test');
         $mailer->setIdHash('hash');
         $mailer->setEmail($email);
         $mailer->setLead($lead);
 
-        $mailer->setEmailType(MailHelper::EMAIL_TYPE_MARKETING);
         $headers = $mailer->getCustomHeaders();
 
         $this->assertSame('<http://www.somedomain.cz/email/unsubscribe/hash/someemail@email.test/'.$emailSecret.'>,<mailto:list@host.com?subject=unsubscribe>', $headers['List-Unsubscribe']);
@@ -1209,8 +1299,7 @@ class MailHelperTest extends TestCase
         $transport     = new SmtpTransport();
         $symfonyMailer = new Mailer($transport);
 
-        return new MailHelper(
-            $symfonyMailer,
+        return new MailHelper($symfonyMailer,
             $this->fromEmailHelper,
             $this->coreParametersHelper,
             $this->mailbox,
@@ -1219,14 +1308,14 @@ class MailHelperTest extends TestCase
             $this->router,
             $this->twig,
             $this->themeHelper,
-            $this->createMock(PathsHelper::class),
-            $this->createMock(EventDispatcherInterface::class),
+            $this->pathsHelper,
+            $this->dispatcher,
             $this->requestStack,
             $this->entityManager,
-            $this->createMock(ModelFactory::class),
-            $this->createMock(AssetModel::class),
-            $this->createMock(TrackableModel::class),
-            $this->createMock(RedirectModel::class),
+            $this->assetModel,
+            $this->trackableModel,
+            $this->redirectModel,
+            $this->emailStatModel
         );
     }
 
@@ -1278,10 +1367,8 @@ class MailHelperTest extends TestCase
                     ['mailer_return_path', false, null],
                 ]
             );
-
         $symfonyMailer = new Mailer(new SmtpTransport());
-        $mailer        = new MailHelper(
-            $symfonyMailer,
+        $mailer        = new MailHelper($symfonyMailer,
             $this->fromEmailHelper,
             $this->coreParametersHelper,
             $this->mailbox,
@@ -1290,14 +1377,14 @@ class MailHelperTest extends TestCase
             $this->router,
             $this->twig,
             $this->themeHelper,
-            $this->createMock(PathsHelper::class),
-            $this->createMock(EventDispatcherInterface::class),
+            $this->pathsHelper,
+            $this->dispatcher,
             $this->requestStack,
             $this->entityManager,
-            $this->createMock(ModelFactory::class),
-            $this->createMock(AssetModel::class),
-            $this->createMock(TrackableModel::class),
-            $this->createMock(RedirectModel::class),
+            $this->assetModel,
+            $this->trackableModel,
+            $this->redirectModel,
+            $this->emailStatModel
         );
 
         $mailer->setTo(['sombody@somewhere.com', 'sombodyelse@somewhere.com'], 'test');
@@ -1327,8 +1414,7 @@ class MailHelperTest extends TestCase
         $params[] = ['mailer_append_tracking_pixel', null, false];
         $this->coreParametersHelper->method('get')->willReturnMap($params);
         $symfonyMailer = new Mailer(new SmtpTransport());
-        $mailer        = new MailHelper(
-            $symfonyMailer,
+        $mailer        = new MailHelper($symfonyMailer,
             $this->fromEmailHelper,
             $this->coreParametersHelper,
             $this->mailbox,
@@ -1337,14 +1423,14 @@ class MailHelperTest extends TestCase
             $this->router,
             $this->twig,
             $this->themeHelper,
-            $this->createMock(PathsHelper::class),
-            $this->createMock(EventDispatcherInterface::class),
+            $this->pathsHelper,
+            $this->dispatcher,
             $this->requestStack,
             $this->entityManager,
-            $this->createMock(ModelFactory::class),
-            $this->createMock(AssetModel::class),
-            $this->createMock(TrackableModel::class),
-            $this->createMock(RedirectModel::class),
+            $this->assetModel,
+            $this->trackableModel,
+            $this->redirectModel,
+            $this->emailStatModel
         );
 
         $mailer->addTo($this->contacts[0]['email']);
@@ -1369,18 +1455,17 @@ class MailHelperTest extends TestCase
 
     public function testHeadersAreTokenized(): void
     {
-        $this->coreParametersHelper->method('get')
-            ->willReturnMap(
-                [
-                    ['mailer_custom_headers', [], ['X-Mautic-Test-1' => '{tracking_pixel}']],
-                    ['mailer_reply_to_email', false, '{tracking_pixel}'],
-                    ['mailer_from_email', null, 'nobody@nowhere.com'],
-                    ['mailer_from_name', null, 'No Body'],
-                ]
-            );
+        $this->coreParametersHelper->method('get')->willReturnMap(
+            [
+                ['mailer_custom_headers', [], ['X-Mautic-Test-1' => '{tracking_pixel}']],
+                ['mailer_reply_to_email', false, '{tracking_pixel}'],
+                ['mailer_from_email', null, 'nobody@nowhere.com'],
+                ['mailer_from_name', null, 'No Body'],
+                ['disable_unsubscribe_link_header', null, false],
+            ]
+        );
 
-        $smtpMailHelper = new MailHelper(
-            new Mailer(new SmtpTransport()),
+        $smtpMailHelper = new MailHelper(new Mailer(new SmtpTransport()),
             $this->fromEmailHelper,
             $this->coreParametersHelper,
             $this->mailbox,
@@ -1389,21 +1474,22 @@ class MailHelperTest extends TestCase
             $this->router,
             $this->twig,
             $this->themeHelper,
-            $this->createMock(PathsHelper::class),
-            $this->createMock(EventDispatcherInterface::class),
+            $this->pathsHelper,
+            $this->dispatcher,
             $this->requestStack,
             $this->entityManager,
-            $this->createMock(ModelFactory::class),
-            $this->createMock(AssetModel::class),
-            $this->createMock(TrackableModel::class),
-            $this->createMock(RedirectModel::class),
+            $this->assetModel,
+            $this->trackableModel,
+            $this->redirectModel,
+            $this->emailStatModel
         );
         $smtpMailHelper->addTo($this->contacts[0]['email']);
 
         $email = new Email();
         $email->setSubject('Test');
-        $email->setCustomHtml('content');
+        $email->setCustomHtml('<html>{unsubscribe_url}</html>');
         $email->setHeaders(['X-Mautic-Test-2' => '{tracking_pixel}']);
+        $email->setSendToDnc(false);
         $smtpMailHelper->setEmail($email);
         $smtpMailHelper->send();
 
@@ -1447,8 +1533,7 @@ class MailHelperTest extends TestCase
 
         $this->router->method('generate')->willReturn('http://tracking.url');
         $transport = new BatchTransport();
-        $mailer    = new MailHelper(
-            new Mailer($transport),
+        $mailer    = new MailHelper(new Mailer($transport),
             $this->fromEmailHelper,
             $this->coreParametersHelper,
             $this->mailbox,
@@ -1457,17 +1542,16 @@ class MailHelperTest extends TestCase
             $this->router,
             $this->twig,
             $this->themeHelper,
-            $this->createMock(PathsHelper::class),
-            $this->createMock(EventDispatcherInterface::class),
+            $this->pathsHelper,
+            $this->dispatcher,
             $this->requestStack,
             $this->entityManager,
-            $this->createMock(ModelFactory::class),
-            $this->createMock(AssetModel::class),
-            $this->createMock(TrackableModel::class),
-            $this->createMock(RedirectModel::class),
+            $this->assetModel,
+            $this->trackableModel,
+            $this->redirectModel,
+            $this->emailStatModel
         );
-        $email = new Email();
-
+        $email  = new Email();
         // We should use a local image to avoid network requests.
         $sampleImagePath = __DIR__.'/../../../../assets/images/avatar.png';
 
@@ -1521,16 +1605,16 @@ class MailHelperTest extends TestCase
             $this->router,
             $this->twig,
             $this->themeHelper,
-            $this->createMock(PathsHelper::class),
-            $this->createMock(EventDispatcherInterface::class),
+            $this->pathsHelper,
+            $this->dispatcher,
             $this->requestStack,
             $this->entityManager,
-            $this->createMock(ModelFactory::class),
-            $this->createMock(AssetModel::class),
-            $this->createMock(TrackableModel::class),
-            $this->createMock(RedirectModel::class),
+            $this->assetModel,
+            $this->trackableModel,
+            $this->redirectModel,
+            $this->emailStatModel
         );
-        $email = new Email();
+        $email  = new Email();
 
         $email->setUseOwnerAsMailer(false);
         $email->setFromName('Test');
@@ -1571,14 +1655,14 @@ class MailHelperTest extends TestCase
             $this->router,
             $this->twig,
             $this->themeHelper,
-            $this->createMock(PathsHelper::class),
-            $this->createMock(EventDispatcherInterface::class),
+            $this->pathsHelper,
+            $this->dispatcher,
             $this->requestStack,
             $this->entityManager,
-            $this->createMock(ModelFactory::class),
-            $this->createMock(AssetModel::class),
-            $this->createMock(TrackableModel::class),
-            $this->createMock(RedirectModel::class),
+            $this->assetModel,
+            $this->trackableModel,
+            $this->redirectModel,
+            $this->emailStatModel
         );
 
         $longName = 'This is a very long name that exceeds the length limit';
@@ -1633,14 +1717,14 @@ class MailHelperTest extends TestCase
             $this->router,
             $this->twig,
             $this->themeHelper,
-            $this->createMock(PathsHelper::class),
-            $this->createMock(EventDispatcherInterface::class),
+            $this->pathsHelper,
+            $this->dispatcher,
             $this->requestStack,
             $this->entityManager,
-            $this->createMock(ModelFactory::class),
-            $this->createMock(AssetModel::class),
-            $this->createMock(TrackableModel::class),
-            $this->createMock(RedirectModel::class),
+            $this->assetModel,
+            $this->trackableModel,
+            $this->redirectModel,
+            $this->emailStatModel
         );
 
         $addresses = ['cc1@example.com', 'cc2@example.com'];
@@ -1669,14 +1753,14 @@ class MailHelperTest extends TestCase
             $this->router,
             $this->twig,
             $this->themeHelper,
-            $this->createMock(PathsHelper::class),
-            $this->createMock(EventDispatcherInterface::class),
+            $this->pathsHelper,
+            $this->dispatcher,
             $this->requestStack,
             $this->entityManager,
-            $this->createMock(ModelFactory::class),
-            $this->createMock(AssetModel::class),
-            $this->createMock(TrackableModel::class),
-            $this->createMock(RedirectModel::class),
+            $this->assetModel,
+            $this->trackableModel,
+            $this->redirectModel,
+            $this->emailStatModel
         );
 
         $addresses = [
@@ -1708,14 +1792,14 @@ class MailHelperTest extends TestCase
             $this->router,
             $this->twig,
             $this->themeHelper,
-            $this->createMock(PathsHelper::class),
-            $this->createMock(EventDispatcherInterface::class),
+            $this->pathsHelper,
+            $this->dispatcher,
             $this->requestStack,
             $this->entityManager,
-            $this->createMock(ModelFactory::class),
-            $this->createMock(AssetModel::class),
-            $this->createMock(TrackableModel::class),
-            $this->createMock(RedirectModel::class),
+            $this->assetModel,
+            $this->trackableModel,
+            $this->redirectModel,
+            $this->emailStatModel
         );
 
         $addresses = ['bcc1@example.com', 'bcc2@example.com'];
@@ -1744,14 +1828,14 @@ class MailHelperTest extends TestCase
             $this->router,
             $this->twig,
             $this->themeHelper,
-            $this->createMock(PathsHelper::class),
-            $this->createMock(EventDispatcherInterface::class),
+            $this->pathsHelper,
+            $this->dispatcher,
             $this->requestStack,
             $this->entityManager,
-            $this->createMock(ModelFactory::class),
-            $this->createMock(AssetModel::class),
-            $this->createMock(TrackableModel::class),
-            $this->createMock(RedirectModel::class),
+            $this->assetModel,
+            $this->trackableModel,
+            $this->redirectModel,
+            $this->emailStatModel
         );
 
         $addresses = [
@@ -1768,5 +1852,111 @@ class MailHelperTest extends TestCase
         $this->assertEquals('Name 1', $bcc[0]->getName());
         $this->assertEquals('bcc2@example.com', $bcc[1]->getAddress());
         $this->assertEquals('Default Name', $bcc[1]->getName());
+    }
+
+    // Testing:
+    // - images with tokens
+    // - if an image does not exist, it won't break the send and such image won't be embedded.
+    // - if an image is already embedded, it won't be embedded again.
+    // - if an image exists on the local domain, it will be embedded.
+    public function testImagesEmbeddedOnSend(): void
+    {
+        $this->coreParametersHelper->method('get')
+            ->willReturnMap(
+                [
+                    ['mailer_from_email', null, 'nobody@nowhere.com'],
+                    ['mailer_convert_embed_images', null, true],
+                    ['mailer_append_tracking_pixel', null, true],
+                    ['mailer_from_name', null, 'Test'],
+                    ['mailer_append_tracking_pixel', null, true],
+                    ['secret_key', null, 'secret'],
+                    ['site_url', null, 'https://mautic.com'],
+                ]
+            );
+
+        $mailer = new MailHelper(
+            new Mailer(new SmtpTransport()),
+            $this->fromEmailHelper,
+            $this->coreParametersHelper,
+            $this->mailbox,
+            $this->logger,
+            $this->mailHashHelper,
+            $this->router,
+            $this->twig,
+            $this->themeHelper,
+            $this->pathsHelper,
+            $this->dispatcher,
+            $this->requestStack,
+            $this->entityManager,
+            $this->assetModel,
+            $this->trackableModel,
+            $this->redirectModel,
+            $this->emailStatModel
+        );
+        $mailer->addTo($this->contacts[0]['email']);
+        $mailer->setIdHash();
+
+        $initialHtml = 'Text <a href="https://mautic.com">Mautic</a> <img src="cid:abc" /> <img src="{ token }" /> <img src="https://mautic.com/app/assets/images/flags/{ country }.png"/> <img src="https://mautic.com/fake.jpg">';
+        $trackedHtml = $initialHtml.'{unsubscribe_url}<img height="1" width="1" src="{tracking_pixel}" alt="" />';
+
+        $this->dispatcher->expects($this->exactly(2))
+            ->method('dispatch')
+            ->willReturnCallback(function ($event, $eventName) {
+                if (EmailEvents::EMAIL_ON_SEND === $eventName) {
+                    $event->addToken('{ token }', 'https://mautic.com/app/assets/images/flags/Venezuela.png');
+                    $event->addToken('{ country }', 'Venezuela');
+                }
+
+                return $event;
+            });
+
+        $trackingPixelUrl = '/tracking.gif';
+
+        $this->router->expects(self::exactly(5))
+            ->method('generate')
+            ->willReturnCallback(function (string $route, array $params, int $refType) use (
+                $mailer, $trackingPixelUrl
+            ) {
+                $unsubscribeUrl = '/unsubscribe';
+
+                if (
+                    'mautic_email_unsubscribe' === $route
+                    && ['idHash' => $mailer->getIdHash()] === $params
+                    && UrlGeneratorInterface::ABSOLUTE_URL === $refType
+                ) {
+                    return $unsubscribeUrl;
+                }
+
+                if (
+                    'mautic_email_tracker' === $route
+                    && ['idHash' => $mailer->getIdHash()] === $params
+                    && UrlGeneratorInterface::ABSOLUTE_URL === $refType
+                ) {
+                    return $trackingPixelUrl;
+                }
+
+                throw new \RuntimeException("Unexpected router->generate() call with route: {$route}");
+            });
+
+        $email = new Email();
+        $email->setSubject('Test');
+        $email->setCustomHtml($initialHtml.'{unsubscribe_url}');
+        $mailer->setEmail($email);
+
+        try {
+            $mailer->message->getBody();
+            $this->fail('The body should be empty before send');
+        } catch (LogicException $e) {
+            Assert::assertSame('A message must have a text or an HTML part or attachments.', $e->getMessage());
+        }
+
+        Assert::assertSame($trackedHtml, $mailer->getBody());
+        $mailer->send(true);
+
+        Assert::assertSame(
+            'Text <a href="https://mautic.com">Mautic</a> <img src="cid:abc" /> <img src="cid:2cb7cfd2ffccfbbbaf0e4d8891df2d79" /> <img src="cid:2cb7cfd2ffccfbbbaf0e4d8891df2d79"/> <img src="https://mautic.com/fake.jpg">{unsubscribe_url}<img height="1" width="1" src="'.$trackingPixelUrl.'" alt="" />',
+            $mailer->message->getHtmlBody()
+        );
+        Assert::assertSame($trackedHtml, $mailer->getBody());
     }
 }

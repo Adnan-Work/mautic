@@ -5,7 +5,6 @@ namespace Mautic\LeadBundle\Tests\EventListener;
 use Doctrine\ORM\EntityManagerInterface;
 use Mautic\AssetBundle\Model\AssetModel;
 use Mautic\CoreBundle\Event\TokenReplacementEvent;
-use Mautic\CoreBundle\Factory\ModelFactory;
 use Mautic\CoreBundle\Helper\CoreParametersHelper;
 use Mautic\CoreBundle\Helper\PathsHelper;
 use Mautic\CoreBundle\Helper\ThemeHelper;
@@ -15,6 +14,7 @@ use Mautic\EmailBundle\Event\EmailSendEvent;
 use Mautic\EmailBundle\Helper\FromEmailHelper;
 use Mautic\EmailBundle\Helper\MailHashHelper;
 use Mautic\EmailBundle\Helper\MailHelper;
+use Mautic\EmailBundle\Model\EmailStatModel;
 use Mautic\EmailBundle\MonitoredEmail\Mailbox;
 use Mautic\EmailBundle\Tests\Helper\Transport\SmtpTransport;
 use Mautic\LeadBundle\Entity\Lead;
@@ -87,7 +87,11 @@ class OwnerSubscriberTest extends TestCase
 
     public function testOnEmailBuild(): void
     {
-        $leadModel  = $this->getMockLeadModel();
+        $leadModel = $this->getMockLeadModel();
+        if (!$leadModel instanceof LeadModel) {
+            self::fail('The mock does not contain LeadModel.');
+        }
+
         $subscriber = new OwnerSubscriber($leadModel, $this->getMockTranslator());
         $event      = new EmailBuilderEvent($this->getMockTranslator());
         $subscriber->onEmailBuild($event);
@@ -100,7 +104,11 @@ class OwnerSubscriberTest extends TestCase
 
     public function testOnEmailGenerate(): void
     {
-        $leadModel  = $this->getMockLeadModel();
+        $leadModel = $this->getMockLeadModel();
+        if (!$leadModel instanceof LeadModel) {
+            self::fail('The mock does not contain LeadModel.');
+        }
+
         $subscriber = new OwnerSubscriber($leadModel, $this->getMockTranslator());
 
         $mailer = $this->getMockMailer($this->contacts[0]);
@@ -119,7 +127,11 @@ class OwnerSubscriberTest extends TestCase
 
     public function testOnEmailGenerateWithFakeOwner(): void
     {
-        $leadModel  = $this->getMockLeadModel();
+        $leadModel = $this->getMockLeadModel();
+        if (!$leadModel instanceof LeadModel) {
+            self::fail('The mock does not contain LeadModel.');
+        }
+
         $subscriber = new OwnerSubscriber($leadModel, $this->getMockTranslator());
 
         $mailer = $this->getMockMailer($this->contacts[1]);
@@ -134,7 +146,11 @@ class OwnerSubscriberTest extends TestCase
 
     public function testOnEmailGenerateWithNoOwner(): void
     {
-        $leadModel  = $this->getMockLeadModel();
+        $leadModel = $this->getMockLeadModel();
+        if (!$leadModel instanceof LeadModel) {
+            self::fail('The mock does not contain LeadModel.');
+        }
+
         $subscriber = new OwnerSubscriber($leadModel, $this->getMockTranslator());
 
         $mailer = $this->getMockMailer($this->contacts[4]);
@@ -153,7 +169,11 @@ class OwnerSubscriberTest extends TestCase
 
     public function testOnEmailDisplay(): void
     {
-        $leadModel  = $this->getMockLeadModel();
+        $leadModel = $this->getMockLeadModel();
+        if (!$leadModel instanceof LeadModel) {
+            self::fail('The mock does not contain LeadModel.');
+        }
+
         $subscriber = new OwnerSubscriber($leadModel, $this->getMockTranslator());
 
         $mailer = $this->getMockMailer($this->contacts[0]);
@@ -168,7 +188,11 @@ class OwnerSubscriberTest extends TestCase
 
     public function testOnEmailDisplayWithFakeOwner(): void
     {
-        $leadModel  = $this->getMockLeadModel();
+        $leadModel = $this->getMockLeadModel();
+        if (!$leadModel instanceof LeadModel) {
+            self::fail('The mock does not contain LeadModel.');
+        }
+
         $subscriber = new OwnerSubscriber($leadModel, $this->getMockTranslator());
 
         $mailer = $this->getMockMailer($this->contacts[1]);
@@ -183,7 +207,11 @@ class OwnerSubscriberTest extends TestCase
 
     public function testOnEmailDisplayWithNoOwner(): void
     {
-        $leadModel  = $this->getMockLeadModel();
+        $leadModel = $this->getMockLeadModel();
+        if (!$leadModel instanceof LeadModel) {
+            self::fail('The mock does not contain LeadModel.');
+        }
+
         $subscriber = new OwnerSubscriber($leadModel, $this->getMockTranslator());
 
         $mailer = $this->getMockMailer($this->contacts[4]);
@@ -268,20 +296,45 @@ class OwnerSubscriberTest extends TestCase
         /** @var MockObject&RouterInterface $router */
         $router = $this->createMock(RouterInterface::class);
 
-        /** @var MockObject&Environment $twig */
-        $twig = $this->createMock(Environment::class);
+        /** @var MockObject&EventDispatcherInterface $dispatcher */
+        $dispatcher = $this->createMock(EventDispatcherInterface::class);
 
+        /** @var MockObject&PathsHelper $pathsHelper */
+        $pathsHelper = $this->createMock(PathsHelper::class);
+
+        /** @var MockObject&Environment $environment */
+        $environment = $this->createMock(Environment::class);
+
+        /** @var MockObject&AssetModel $assetModel */
+        $assetModel = $this->createMock(AssetModel::class);
+
+        /** @var MockObject&ThemeHelper $themeHelper */
         $themeHelper = $this->createMock(ThemeHelper::class);
-        $themeHelper->expects(self::never())
-            ->method('checkForTwigTemplate');
 
+        /** @var MockObject&TrackableModel $trackableModel */
+        $trackableModel = $this->createMock(TrackableModel::class);
+
+        /** @var MockObject&RedirectModel $redirectModel */
+        $redirectModel = $this->createMock(RedirectModel::class);
+
+        /** @var MockObject&EntityManagerInterface $entityManager */
         $entityManager = $this->createMock(EntityManagerInterface::class);
-        $entityManager->expects($this->never()) // Never to make sure that the mock is properly tested if needed.
-            ->method('getReference');
+
+        /** @var MockObject&RequestStack $requestStack */
+        $requestStack = $this->createMock(RequestStack::class);
+
+        /** @var MockObject&EmailStatModel $emailStatModel */
+        $emailStatModel = $this->createMock(EmailStatModel::class);
+
+        $coreParametersHelper->method('get')
+            ->willReturnMap(
+                [
+                    ['mailer_custom_headers', [], ['X-Mautic-Test' => 'test', 'X-Mautic-Test2' => 'test']],
+                ]
+            );
 
         $transport    = new SmtpTransport();
         $mailer       = new Mailer($transport);
-        $requestStack = new RequestStack();
         $mailerHelper = new MailHelper(
             $mailer,
             $fromEmaiHelper,
@@ -290,17 +343,18 @@ class OwnerSubscriberTest extends TestCase
             $logger,
             $this->mailHashHelper,
             $router,
-            $twig,
+            $environment,
             $themeHelper,
-            $this->createMock(PathsHelper::class),
-            $this->createMock(EventDispatcherInterface::class),
+            $pathsHelper,
+            $dispatcher,
             $requestStack,
             $entityManager,
-            $this->createMock(ModelFactory::class),
-            $this->createMock(AssetModel::class),
-            $this->createMock(TrackableModel::class),
-            $this->createMock(RedirectModel::class),
+            $assetModel,
+            $trackableModel,
+            $redirectModel,
+            $emailStatModel
         );
+
         $mailerHelper->setLead($lead);
 
         return $mailerHelper;
