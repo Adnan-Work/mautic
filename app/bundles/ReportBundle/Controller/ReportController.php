@@ -627,6 +627,24 @@ class ReportController extends FormController
             $filterSettings[$filterDefinitions->definitions[$filter['column']]['alias']] = $filter['value'];
         }
 
+        foreach ($entity->getFilters() as $filter) {
+            if (isset($filter['dynamic']) && 1 === $filter['dynamic']) {
+                $column = $filter['column'];
+                $alias  = $filterDefinitions->definitions[$column]['alias'];
+
+                if (!isset($filterSettings[$alias])) {
+                    if (isset($filter['value']) && '' !== $filter['value']) {
+                        $filterSettings[$alias] = $filter['value'];
+                    } else {
+                        $definition = $filterDefinitions->definitions[$column];
+                        if (isset($definition['defaultValue']) && '' !== $definition['defaultValue']) {
+                            $filterSettings[$alias] = $definition['defaultValue'];
+                        }
+                    }
+                }
+            }
+        }
+
         $dynamicFilterForm = $this->formFactory->create(
             DynamicFiltersType::class,
             $filterSettings,
