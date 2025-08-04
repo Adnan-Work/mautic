@@ -7,7 +7,6 @@ namespace MauticPlugin\MauticTagManagerBundle\Tests\Functional\Controller;
 use Mautic\CoreBundle\Test\MauticMysqlTestCase;
 use Mautic\LeadBundle\Entity\Tag;
 use Mautic\LeadBundle\Entity\TagRepository;
-use Mautic\LeadBundle\Model\TagModel;
 use Mautic\UserBundle\Entity\Role;
 use Mautic\UserBundle\Entity\User;
 use PHPUnit\Framework\Assert;
@@ -16,7 +15,8 @@ use Symfony\Component\PasswordHasher\PasswordHasherInterface;
 
 class TagControllerTest extends MauticMysqlTestCase
 {
-    public const USERNAME = 'jhony';
+    private const USERNAME = 'testuser';
+
     /**
      * @var TagRepository
      */
@@ -25,23 +25,21 @@ class TagControllerTest extends MauticMysqlTestCase
     protected function setUp(): void
     {
         parent::setUp();
-
-        $tags = [
-            'tag1',
-            'tag2',
-            'tag3',
-            'tag4',
-        ];
-
-        /** @var TagModel $tagModel */
         $tagModel            = static::getContainer()->get('mautic.lead.model.tag');
         $this->tagRepository = $tagModel->getRepository();
+
+        $tags = ['Tag 1', 'Tag 2', 'Tag 3', 'Tag 4', 'Tag 5'];
 
         foreach ($tags as $tagName) {
             $tag = new Tag();
             $tag->setTag($tagName);
-            $tagModel->saveEntity($tag);
+            $this->em->persist($tag);
         }
+
+        $this->em->flush();
+        $this->em->clear();
+
+        $this->createAndLoginUser();
     }
 
     /**
@@ -192,6 +190,72 @@ class TagControllerTest extends MauticMysqlTestCase
         $tag     = $this->tagRepository->findOneBy([]);
         $this->client->request(Request::METHOD_GET, '/s/tags/edit/'.$tag->getId());
         $this->assertResponseStatusCodeSame(403, (string) $this->client->getResponse()->getStatusCode());
+    }
+
+    public function testMergeAction(): void
+    {
+        $tags    = $this->tagRepository->findAll();
+        $mainTag = $tags[0];
+
+        $this->client->request('GET', '/s/tags/merge/'.$mainTag->getId());
+        $clientResponse = $this->client->getResponse();
+        $this->assertTrue($clientResponse->isOk(), 'Return code must be 200.');
+
+        $crawler = $this->client->getCrawler();
+        $this->assertStringContainsString('Merge', $crawler->text());
+    }
+
+    public function testMergeActionExcludesCurrentTag(): void
+    {
+        $tags       = $this->tagRepository->findAll();
+        $currentTag = $tags[0];
+
+        $crawler        = $this->client->request('GET', '/s/tags/merge/'.$currentTag->getId());
+        $clientResponse = $this->client->getResponse();
+        $this->assertTrue($clientResponse->isOk(), 'Return code must be 200.');
+
+        $form  = $crawler->selectButton('Merge')->form();
+        $field = $form['tag_merge[tag_to_merge]'];
+
+        if ($field instanceof \Symfony\Component\DomCrawler\Field\ChoiceFormField) {
+            $options = $field->availableOptionValues();
+            $this->assertNotContains((string) $currentTag->getId(), $options, 'Current tag should be excluded from merge options');
+        }
+    }
+
+    public function testMergeActionWithInvalidTag(): void
+    {
+        $this->client->request('GET', '/s/tags/merge/999999');
+        $clientResponse = $this->client->getResponse();
+        $this->assertTrue($clientResponse->isOk(), 'Return code must be 200 (redirect with error).');
+    }
+
+    public function testMergeActionPost(): void
+    {
+        $tags    = $this->tagRepository->findAll();
+        $mainTag = $tags[0];
+        $secTag  = $tags[1];
+
+        $crawler = $this->client->request('GET', '/s/tags/merge/'.$secTag->getId());
+        $form    = $crawler->selectButton('Merge')->form();
+        $field   = $form['tag_merge[tag_to_merge]'];
+
+        if ($field instanceof \Symfony\Component\DomCrawler\Field\ChoiceFormField) {
+            $field->select((string) $mainTag->getId());
+        }
+
+        $this->client->submit($form);
+        $clientResponse = $this->client->getResponse();
+
+        $this->assertTrue($clientResponse->isOk(), 'Return code must be 200.');
+
+        $this->em->clear();
+
+        $remainingTags   = $this->tagRepository->findAll();
+        $remainingTagIds = array_map(fn ($tag) => $tag->getId(), $remainingTags);
+
+        $this->assertNotContains($secTag->getId(), $remainingTagIds, 'Secondary tag should be deleted');
+        $this->assertContains($mainTag->getId(), $remainingTagIds, 'Main tag should still exist');
     }
 
     private function createAndLoginUser(): User
