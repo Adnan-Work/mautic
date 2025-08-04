@@ -10,9 +10,11 @@
 
 {% block headerTitle %}
   {% if lead.id %}
+      {% set primaryIdentifier = lead.isAnonymous ? lead.primaryIdentifier|trans : lead.primaryIdentifier %}
     {{ 'mautic.lead.lead.header.edit'|trans({
-          '%name%': lead.primaryIdentifier|trans,
+        '%name%': primaryIdentifier,
     }) }}
+      <span class="small">{{ customContent('lead.name.after', _context) }}</span>
   {% else %}
     {{ 'mautic.lead.lead.header.new'|trans }}
   {% endif %}
