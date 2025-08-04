@@ -11,12 +11,14 @@ use Mautic\DynamicContentBundle\Entity\DynamicContent;
 use Mautic\DynamicContentBundle\Event as Events;
 use Mautic\DynamicContentBundle\Helper\DynamicContentHelper;
 use Mautic\DynamicContentBundle\Model\DynamicContentModel;
+use Mautic\EmailBundle\EmailEvents;
+use Mautic\EmailBundle\Event\EmailSendEvent;
 use Mautic\EmailBundle\EventListener\MatchFilterForLeadTrait;
 use Mautic\FormBundle\Helper\TokenHelper as FormTokenHelper;
+use Mautic\LeadBundle\Entity\CompanyLeadRepository;
 use Mautic\LeadBundle\Entity\Lead;
 use Mautic\LeadBundle\Exception\PrimaryCompanyNotFoundException;
 use Mautic\LeadBundle\Helper\TokenHelper;
-use Mautic\LeadBundle\Model\CompanyModel;
 use Mautic\LeadBundle\Tracker\ContactTracker;
 use Mautic\PageBundle\Entity\Trackable;
 use Mautic\PageBundle\Event\PageDisplayEvent;
@@ -41,18 +43,76 @@ class DynamicContentSubscriber implements EventSubscriberInterface
         private DynamicContentModel $dynamicContentModel,
         private CorePermissions $security,
         private ContactTracker $contactTracker,
-        private CompanyModel $companyModel,
+        private CompanyLeadRepository $companyLeadRepository,
     ) {
     }
 
     public static function getSubscribedEvents(): array
     {
         return [
+            DynamicContentEvents::PRE_SAVE          => ['setDisplayOrder', 0],
             DynamicContentEvents::POST_SAVE         => ['onPostSave', 0],
             DynamicContentEvents::POST_DELETE       => ['onDelete', 0],
             DynamicContentEvents::TOKEN_REPLACEMENT => ['onTokenReplacement', 0],
             PageEvents::PAGE_ON_DISPLAY             => ['decodeTokens', 254],
+            EmailEvents::EMAIL_ON_SEND              => ['onEmailGenerate', 255],
+            EmailEvents::EMAIL_ON_DISPLAY           => ['onEmailDisplay', 255],
         ];
+    }
+
+    public function setDisplayOrder(Events\DynamicContentEvent $event): void
+    {
+        $dynamicContent         = $event->getDynamicContent();
+        $changes                = $dynamicContent->getChanges();
+        $isSlotNameChanged      = isset($changes['slotName'][0]) && $changes['slotName'][0] !== $dynamicContent->getSlotName();
+        $isCampaignBasedChanged = isset($changes['isCampaignBased'][0]) && $changes['isCampaignBased'][0] != $dynamicContent->getIsCampaignBased();
+
+        if (($dynamicContent->getIsCampaignBased() && !$isCampaignBasedChanged) || (!isset($changes['displayOrder']) && !$isSlotNameChanged)) {
+            return;
+        }
+
+        $dcRepository = $this->dynamicContentModel->getRepository();
+        $lastOrder    = $dcRepository->getLastDisplayOrder($dynamicContent->getSlotName()) + 1;
+
+        // reorder dwc if non campaign based dwc converted to campaign based
+        if ($dynamicContent->getIsCampaignBased() && $isCampaignBasedChanged) {
+            $dcRepository = $this->dynamicContentModel->getRepository();
+            $slotName     = $dynamicContent->getSlotName();
+            $currentOrder = $changes['displayOrder'][0];
+            if ($currentOrder < $lastOrder) {
+                $dcRepository->reorderDwc($currentOrder, $lastOrder, $slotName);
+            }
+
+            return;
+        }
+
+        if ($isSlotNameChanged) {
+            $prevSlotName      = $changes['slotName'][0];
+            $prevOrder         = $changes['displayOrder'][0] ?? $dynamicContent->getDisplayOrder();
+            $prevCampaignBased = $changes['isCampaignBased'][0];
+        }
+
+        if ($dynamicContent->isNew() || $isSlotNameChanged) {
+            $newOrder = $dynamicContent->getDisplayOrder() + 1;
+            if ($lastOrder !== $newOrder) {
+                $dcRepository->reorderDwc($lastOrder, $newOrder, $dynamicContent->getSlotName());
+            }
+            $dynamicContent->setDisplayOrder($newOrder);
+        } else {
+            $previousOrder = $changes['displayOrder'][0] ?? $lastOrder;
+            if ($previousOrder !== $dynamicContent->getDisplayOrder()) {
+                $newOrder = $dynamicContent->getDisplayOrder() + 1;
+                $dcRepository->reorderDwc($previousOrder, $newOrder, $dynamicContent->getSlotName());
+                if ($previousOrder > $dynamicContent->getDisplayOrder()) {
+                    $dynamicContent->setDisplayOrder($newOrder);
+                }
+            }
+        }
+
+        if (!empty($prevSlotName) && $isSlotNameChanged && !$prevCampaignBased
+            && $prevOrder < $lastOrder = $dcRepository->getLastDisplayOrder($prevSlotName)) {
+            $dcRepository->reorderDwc($prevOrder, $lastOrder + 1, $prevSlotName);
+        }
     }
 
     /**
@@ -79,6 +139,16 @@ class DynamicContentSubscriber implements EventSubscriberInterface
     public function onDelete(Events\DynamicContentEvent $event): void
     {
         $entity = $event->getDynamicContent();
+
+        // Reordering other dwc after deletion.
+        $dcRepository = $this->dynamicContentModel->getRepository();
+        $slotName     = $entity->getSlotName();
+        $currentOrder = $entity->getDisplayOrder();
+        if (!$entity->getIsCampaignBased()
+            && $currentOrder < ($lastOrder = $dcRepository->getLastDisplayOrder($slotName))) {
+            $dcRepository->reorderDwc($currentOrder, ++$lastOrder, $slotName);
+        }
+
         $log    = [
             'bundle'   => 'dynamicContent',
             'object'   => 'dynamicContent',
@@ -91,15 +161,15 @@ class DynamicContentSubscriber implements EventSubscriberInterface
 
     public function onTokenReplacement(MauticEvents\TokenReplacementEvent $event): void
     {
-        /** @var Lead $lead */
+        /** @var Lead|array<mixed> $lead */
         $lead         = $event->getLead();
         $content      = $event->getContent();
         $clickthrough = $event->getClickthrough();
 
-        if ($lead instanceof Lead && $content) {
-            $leadArray = $lead->getProfileFields();
+        if ($content) {
+            $leadArray      = $lead instanceof Lead ? $lead->getProfileFields() : $lead;
             try {
-                $primaryCompany         = $this->companyModel->getCompanyLeadRepository()->getPrimaryCompanyByLeadId($lead->getId());
+                $primaryCompany         = $this->companyLeadRepository->getPrimaryCompanyByLeadId($leadArray['id']);
                 $leadArray['companies'] = [$primaryCompany];
             } catch (PrimaryCompanyNotFoundException) {
             }
@@ -153,7 +223,8 @@ class DynamicContentSubscriber implements EventSubscriberInterface
             return;
         }
 
-        $tokens = $this->dynamicContentHelper->findDwcTokens($content, $lead);
+        $tokens  = $this->dynamicContentHelper->getDwcTokensWithContent($content, $lead, $event);
+        $content = str_replace(array_keys($tokens), array_values($tokens), $content);
 
         // replace slots
         $dom = new \DOMDocument('1.0', 'utf-8');
@@ -168,7 +239,7 @@ class DynamicContentSubscriber implements EventSubscriberInterface
                 continue;
             }
 
-            if (!$slotContent = $this->dynamicContentHelper->getDynamicContentForLead($slotName, $lead)) {
+            if (!$slotContent = $this->dynamicContentHelper->getDynamicContentForLead($slotName, $lead, $event)) {
                 continue;
             }
 
@@ -179,14 +250,46 @@ class DynamicContentSubscriber implements EventSubscriberInterface
 
         $content = $dom->saveHTML();
 
-        // These tokens need to be replaced after the content, because otherwise the replaced tokens will have encoded
-        // HTML entities, which do not conform the tests.
-        $result = [];
-        foreach ($tokens as $token => $dwc) {
-            $result[$token] = $dwc['content'];
-        }
-        $content = str_replace(array_keys($result), array_values($result), $content);
-
         $event->setContent($content);
+    }
+
+    public function onEmailDisplay(EmailSendEvent $event): void
+    {
+        $event->setIsPreview(true);
+        $this->onEmailGenerate($event);
+    }
+
+    public function onEmailGenerate(EmailSendEvent $event): void
+    {
+        if ($event->isDynamicContentParsing()) {
+            // prevent a loop
+            return;
+        }
+
+        if (!$lead = $event->getLead()) {
+            $lead = $this->security->isAnonymous() ? $this->contactTracker->getContact() : null;
+        }
+
+        if (!$lead) {
+            return;
+        }
+
+        $content = $event->getContent();
+        if (empty($content)) {
+            return;
+        }
+
+        $event->setSubject(
+            $this->dynamicContentHelper->replaceTokensWithPlainText($event->getSubject(), $lead, $event)
+        );
+        /**
+         * here removing title from email content as in title we are storing Email subject
+         * tokens in subject are already replaced in above line
+         * otherwise it will create duplicate stat record in email body for same subject.
+         */
+        $emailContentWithoutTitle  = preg_replace('/<title\b[^>]*>(.*?)<\/title>/is', '', $content);
+        $event->addTokens(
+            $this->dynamicContentHelper->getDwcTokensWithContent($emailContentWithoutTitle, $lead, $event)
+        );
     }
 }

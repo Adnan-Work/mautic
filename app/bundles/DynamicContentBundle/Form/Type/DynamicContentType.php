@@ -133,9 +133,50 @@ class DynamicContentType extends AbstractType
                 'label'      => 'mautic.dynamicContent.send.slot_name',
                 'label_attr' => ['class' => 'control-label'],
                 'attr'       => [
-                    'class'   => 'form-control',
-                    'tooltip' => 'mautic.dynamicContent.send.slot_name.tooltip',
+                    'class'                  => 'form-control',
+                    'tooltip'                => 'mautic.dynamicContent.send.slot_name.tooltip',
+                    'data-callback'          => 'activateSlotNameLookupField',
+                    'data-toggle'            => 'field-lookup',
+                    'data-chosen-lookup'     => 'dynamicContent:slotNameList',
+                    'placeholder'            => '',
+                    'data-no-record-message' => '',
+                    'onchange'               => 'Mautic.fetchDwcDisplayOrder(mQuery(this).val())',
                 ],
+            ]
+        );
+
+        $displayOrderArray = ['mautic.dynamicContent.choose.default.order' => 0];
+        $slotName          = $options['data']->getSlotName() ?? '';
+        $currentOrder      = $options['data']->getDisplayOrder() ?? 0;
+        $changes           = $options['data']->getChanges();
+        $isSlotNameChanged = isset($changes['slotName'][0]) && $changes['slotName'][0] !== $slotName;
+
+        if (!empty($slotName)) {
+            $dynamicContents = $this->em->getRepository(DynamicContent::class)
+                ->getDynamicContentBySlotName($slotName);
+            foreach ($dynamicContents as $dynamicContent) {
+                if ($currentOrder != (int) $dynamicContent['display_order'] || $isSlotNameChanged) {
+                    $key                     = "({$dynamicContent['display_order']}) {$dynamicContent['name']}";
+                    $displayOrderArray[$key] = (int) $dynamicContent['display_order'];
+                }
+            }
+        }
+
+        $builder->add(
+            'displayOrder',
+            ChoiceType::class,
+            [
+                'label'      => 'mautic.dynamicContent.label.order',
+                'label_attr' => ['class' => 'control-label'],
+                'attr'       => [
+                    'class'              => 'form-control',
+                    'tooltip'            => 'mautic.dynamicContent.label.order.tooltip',
+                    'data-current-order' => $options['data']->getDisplayOrder(),
+                    'data-current-slot'  => $slotName,
+                ],
+                'choices'     => $displayOrderArray,
+                'data'        => $options['data']->getDisplayOrder() - 1,
+                'placeholder' => 'mautic.dynamicContent.choose.placeholder',
             ]
         );
 
@@ -371,7 +412,7 @@ class DynamicContentType extends AbstractType
                 'rows'                 => 15,
                 'data-editor-enable'   => $enableEditor,
                 'data-editor-class'    => $editorClass,
-                'data-token-callback'  => 'email:getBuilderTokens',
+                'data-token-callback'  => 'dynamicContent:getBuilderTokens',
                 'data-token-activator' => '{',
             ],
             'required' => false,

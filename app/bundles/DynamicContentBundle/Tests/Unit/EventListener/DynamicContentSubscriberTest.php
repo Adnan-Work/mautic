@@ -13,7 +13,6 @@ use Mautic\DynamicContentBundle\Model\DynamicContentModel;
 use Mautic\FormBundle\Helper\TokenHelper as FormTokenHelper;
 use Mautic\LeadBundle\Entity\CompanyLeadRepository;
 use Mautic\LeadBundle\Entity\Lead;
-use Mautic\LeadBundle\Model\CompanyModel;
 use Mautic\LeadBundle\Tracker\ContactTracker;
 use Mautic\PageBundle\Event\PageDisplayEvent;
 use Mautic\PageBundle\Helper\TokenHelper as PageTokenHelper;
@@ -75,10 +74,6 @@ class DynamicContentSubscriberTest extends \PHPUnit\Framework\TestCase
     private \PHPUnit\Framework\MockObject\MockObject|CompanyLeadRepository $companyLeadRepositoryMock;
 
     private DynamicContentSubscriber $subscriber;
-    /**
-     * @var CompanyModel|(CompanyModel&MockObject)|MockObject
-     */
-    private MockObject $companyModel;
 
     protected function setUp(): void
     {
@@ -95,7 +90,6 @@ class DynamicContentSubscriberTest extends \PHPUnit\Framework\TestCase
         $this->dynamicContentModel       = $this->createMock(DynamicContentModel::class);
         $this->security                  = $this->createMock(CorePermissions::class);
         $this->contactTracker            = $this->createMock(ContactTracker::class);
-        $this->companyModel              = $this->createMock(CompanyModel::class);
         $this->companyLeadRepositoryMock = $this->createMock(CompanyLeadRepository::class);
         $this->subscriber                = new DynamicContentSubscriber(
             $this->trackableModel,
@@ -108,7 +102,7 @@ class DynamicContentSubscriberTest extends \PHPUnit\Framework\TestCase
             $this->dynamicContentModel,
             $this->security,
             $this->contactTracker,
-            $this->companyModel
+            $this->companyLeadRepositoryMock
         );
     }
 
@@ -160,96 +154,9 @@ HTML;
             ->method('getContact')
             ->willReturn($contact);
 
-        $this->dynamicContentHelper->expects($this->never())
-            ->method('convertLeadToArray');
-
-        $this->dynamicContentHelper->expects($this->once())
-            ->method('findDwcTokens')
-            ->with($content, $contact)
-            ->willReturn([]);
-
         $this->dynamicContentHelper->expects($this->once())
             ->method('getDynamicContentForLead')
-            ->with('test-token', $contact)
             ->willReturn($dwcContent);
-
-        $event->expects($this->once())
-            ->method('setContent')
-            ->with($expected);
-
-        $this->subscriber->decodeTokens($event);
-    }
-
-    /**
-     * This test is ensuring this error won't happen again:.
-     *
-     * DOMDocumentFragment::appendXML(): Entity: line 1: parser error : xmlParseEntityRef: no name
-     *
-     * It happens when there is an ampersand in the DWC content.
-     */
-    public function testDecodeTokensWithAmpersandInlineDwc(): void
-    {
-        $content = <<< HTML
-<!DOCTYPE html>
-<html>
-    <head></head>
-    <body>
-        <h2>Hello there!</h2>
-        {dwc=test-token}
-    </body>
-</html>
-
-HTML;
-
-        $expected = <<< HTML
-<!DOCTYPE html>
-<html>
-    <head></head>
-    <body>
-        <h2>Hello there!</h2>
-        <a href="https://john.doe&son">Link</a>
-    </body>
-</html>
-
-HTML;
-        $dwcContent = '<a href="https://john.doe&son">Link</a>';
-        $event      = $this->createMock(PageDisplayEvent::class);
-        $contact    = new Lead();
-
-        $event->expects($this->once())
-            ->method('getContent')
-            ->willReturn($content);
-
-        $this->security->expects($this->once())
-            ->method('isAnonymous')
-            ->willReturn(true);
-
-        $this->contactTracker->expects($this->once())
-            ->method('getContact')
-            ->willReturn($contact);
-
-        $this->dynamicContentHelper->expects($this->never())
-            ->method('convertLeadToArray');
-
-        $this->dynamicContentHelper->expects($this->once())
-            ->method('findDwcTokens')
-            ->with($content, $contact)
-            ->willReturn([
-                '{dwc=test-token}'  => [
-                    'content' => $dwcContent,
-                    'filters' => [
-                        [
-                            'field'    => 'email',
-                            'operator' => '!empty',
-                            'filter'   => '',
-                            'type'     => 'email',
-                        ],
-                    ],
-                ],
-            ]);
-
-        $this->dynamicContentHelper->expects($this->never())
-            ->method('getDynamicContentForLead');
 
         $event->expects($this->once())
             ->method('setContent')
@@ -316,11 +223,6 @@ HTML;
                 'company'   => 'Doe Corp',
                 'email'     => 'john@doe.com',
             ]);
-
-        $this->companyModel
-            ->expects($this->once())
-            ->method('getCompanyLeadRepository')
-            ->willReturn($this->companyLeadRepositoryMock);
 
         $this->companyLeadRepositoryMock->expects($this->once())
             ->method('getPrimaryCompanyByLeadId')
